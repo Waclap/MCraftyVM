@@ -1,0 +1,32 @@
+{
+	"schemaVersion": 1,
+	"id": "mcvm",
+	"version": "${version}",
+	"name": "MCraftyVM",
+	"description": "Adds a virtual machine that runs on Minecraft",
+	"authors": [
+		"Waclap"
+	],
+	"contact": {
+		"homepage": "",
+		"sources": ""
+	},
+	"license": "Apache-2.0",
+	"icon": "assets/mcvm/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			{
+				"value": "net.waclap.mcvm.McraftyVM",
+				"adapter": "kotlin"
+			}
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.2",
+		"java": ">=25",
+		"fabric-api": "*",
+		"fabric-language-kotlin": "*"
+	}
+}

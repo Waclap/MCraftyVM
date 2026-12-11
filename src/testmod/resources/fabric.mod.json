@@ -1,0 +1,22 @@
+{
+	"schemaVersion": 1,
+	"id": "mcvm-testmod",
+	"version": "1.0.0",
+	"name": "MCrafty VM Testmod",
+	"description": "Development-only mod for manually checking MCrafty VM in game",
+	"license": "Apache-2.0",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			{
+				"value": "net.waclap.mcvm.testmod.McvmTestmod",
+				"adapter": "kotlin"
+			}
+		]
+	},
+	"depends": {
+		"mcvm": "*",
+		"fabric-api": "*",
+		"fabric-language-kotlin": "*"
+	}
+}
