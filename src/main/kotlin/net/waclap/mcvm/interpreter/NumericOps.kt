@@ -22,7 +22,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  * - 整数演算（要件 5.1–5.9）: 桁あふれは 2 の補数のラップ。除数 0 と、負の指数で底 0 の累乗は算術例外。
  *   シフト量は Int スタックから取り出し、Kotlin の `shl` / `shr` と同じく Int は下位 5 ビット、Long は下位 6 ビットだけを使う。
  *
- * - 浮動小数点演算（要件 6.1–6.6）: IEEE 754 のとおりで、0 除算も例外にせず無限大・NaN を積む。累乗と整数乗（指数は Int）は `Math.pow`、
+ * - 浮動小数点演算（要件 6.1–6.6）: IEEE 754 のとおりで、0 除算も例外にせず無限大・NaN を積む。累乗は `Math.pow`、整数乗（指数は Int）は底と同じ型での繰り返し二乗法、
  *   min / max は `Math.min` / `Math.max`（NaN の伝播、-0.0 < 0.0）。絶対値・符号反転は符号ビットだけを変える
  *   （NaN の内容も保つためビット列のまま演算する）。特殊値の判定は 1 / 0 を Int スタックに積む。
  * - 比較（要件 7.1–7.4）: 結果は Int スタックに -1・0・1 で積み、Float / Double でどちらかが NaN なら [UNORDERED]。
@@ -133,8 +133,8 @@ internal fun Mcvm.execNumeric(op: Int, function: FrameImage, instrStart: Int) {
         I.FMUL -> { val a = popFloat(); val b = popFloat(); pushFloat(b * a) }
         I.FDIV -> { val a = popFloat(); val b = popFloat(); pushFloat(b / a) }
         I.FPOW -> { val a = popFloat(); val b = popFloat(); pushFloat(b.pow(a)) }
-        // 整数乗（要件 6.6）: 指数は Int、Math.pow(b, a.toDouble()) と同じ規則
-        I.FPOWI -> { val a = popInt(); val b = popFloat(); pushFloat(b.pow(a)) }
+        // 整数乗（要件 6.6）: 指数は Int、底と同じ型での繰り返し二乗法
+        I.FPOWI -> { val a = popInt(); val b = popFloat(); pushFloat(floatPowi(b, a)) }
         I.FMIN -> { val a = popFloat(); val b = popFloat(); pushFloat(min(b, a)) }
         I.FMAX -> { val a = popFloat(); val b = popFloat(); pushFloat(max(b, a)) }
         I.FABS -> pushInt(popInt() and FLOAT_MAGNITUDE_MASK)
@@ -150,7 +150,7 @@ internal fun Mcvm.execNumeric(op: Int, function: FrameImage, instrStart: Int) {
         I.DMUL -> { val a = popDouble(); val b = popDouble(); pushDouble(b * a) }
         I.DDIV -> { val a = popDouble(); val b = popDouble(); pushDouble(b / a) }
         I.DPOW -> { val a = popDouble(); val b = popDouble(); pushDouble(b.pow(a)) }
-        I.DPOWI -> { val a = popInt(); val b = popDouble(); pushDouble(b.pow(a)) }
+        I.DPOWI -> { val a = popInt(); val b = popDouble(); pushDouble(doublePowi(b, a)) }
         I.DMIN -> { val a = popDouble(); val b = popDouble(); pushDouble(min(b, a)) }
         I.DMAX -> { val a = popDouble(); val b = popDouble(); pushDouble(max(b, a)) }
         I.DABS -> pushLong(popLong() and DOUBLE_MAGNITUDE_MASK)
@@ -224,6 +224,39 @@ internal fun longPow(b: Long, a: Long): Long {
         exponent = exponent ushr 1
     }
     return result
+}
+
+/**
+ * Float の `b` の `a` 乗（要件 6.6）。[intPow] と同じ繰り返し二乗法で `b` の `|a|` 乗を Float の乗算だけで求め、
+ * `a` が負ならその逆数を返す。`a` が 0 なら `b` にかかわらず 1。例外は投げない（0 の負の乗は ±無限大）。
+ *
+ * `a` が [Int.MIN_VALUE] のとき `-a` は [Int.MIN_VALUE] のままだが、`ushr` で符号なしの 2^31 として扱われる。
+ */
+internal fun floatPowi(b: Float, a: Int): Float {
+    var result = 1f
+    var base = b
+    var exponent = if (a < 0) -a else a
+    while (exponent != 0) {
+        if ((exponent and 1) != 0) result *= base
+        base *= base
+        exponent = exponent ushr 1
+    }
+    return if (a < 0) 1f / result else result
+}
+
+/**
+ * Double の `b` の `a` 乗（要件 6.6）。規則は [floatPowi] と同じで、乗算は Double だけで行う。
+ */
+internal fun doublePowi(b: Double, a: Int): Double {
+    var result = 1.0
+    var base = b
+    var exponent = if (a < 0) -a else a
+    while (exponent != 0) {
+        if ((exponent and 1) != 0) result *= base
+        base *= base
+        exponent = exponent ushr 1
+    }
+    return if (a < 0) 1.0 / result else result
 }
 
 /**
