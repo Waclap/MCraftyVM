@@ -14,7 +14,7 @@ MCrafty VM は、Minecraft（Fabric）上で動く、JVM に似たスタック�
 4. [Minecraft との連携](minecraft.md)
    - コマンドの実行文脈（`CommandSourceStack`）の受け渡しと、コマンドを実行する命令
 5. [命令セット](instruction-set.md)
-   - 全 240 命令のリファレンス
+   - 全 242 命令のリファレンス
 6. [バイナリ形式](binary-format.md)
    - クラス定義をバイト列に書き出し、別の VM に読み込む形式
 7. [内部設計](internals.md)

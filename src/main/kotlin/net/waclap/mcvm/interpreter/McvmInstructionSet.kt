@@ -258,6 +258,8 @@ object McvmInstructionSet {
         define(I.JLE, "jle", OperandFormat.CONST1_INDEX)
         define(I.INC, "inc", OperandFormat.CONST1_INDEX)
         define(I.DEC, "dec", OperandFormat.CONST1_INDEX)
+        define(I.FPOWI, "fpowi", OperandFormat.NONE)
+        define(I.DPOWI, "dpowi", OperandFormat.NONE)
     }
 
     /** [opcode] に命令名 [name] と形式 [format] を登録する。初期化時のみ呼ぶ。 */
@@ -267,7 +269,7 @@ object McvmInstructionSet {
         formats[opcode] = format
     }
 
-    /** [opcode] が定義済み（0x00〜0xEF）なら true。バイトの範囲外の値は未定義として false を返す。 */
+    /** [opcode] が定義済み（0x00〜0xF1）なら true。バイトの範囲外の値は未定義として false を返す。 */
     fun isDefined(opcode: Int): Boolean = opcode in 0 until TABLE_SIZE && names[opcode] != null
 
     /**

@@ -49,7 +49,7 @@ class ExecutionLoopTest {
 
     @Test
     fun `undefined opcodes are invalid code at the instruction start`() {
-        for (op in 0xF0..0xFF) {
+        for (op in 0xF2..0xFF) {
             val kit = BytecodeTestKit()
             val fn = kit.function { append(op) }
             val e = kit.runFailing()
@@ -62,7 +62,7 @@ class ExecutionLoopTest {
 
     @Test
     fun `instruction after ret position is not executed`() {
-        kit.function { append(I.RET, 0xF0) }
+        kit.function { append(I.RET, 0xFF) }
         kit.run()
         assertEquals(1, vm.instructionCount)
     }
@@ -86,7 +86,7 @@ class ExecutionLoopTest {
 
     @Test
     fun `vm can run again after an uncaught exception`() {
-        kit.function("bad()") { append(0xF0) }
+        kit.function("bad()") { append(0xFF) }
         kit.function("good(I)") { append(I.RET) }
         val first = kit.runFailing("bad()")
         val second = kit.runFailing("bad()")

@@ -22,7 +22,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  * - 整数演算（要件 5.1–5.9）: 桁あふれは 2 の補数のラップ。除数 0 と、負の指数で底 0 の累乗は算術例外。
  *   シフト量は Int スタックから取り出し、Kotlin の `shl` / `shr` と同じく Int は下位 5 ビット、Long は下位 6 ビットだけを使う。
  *
- * - 浮動小数点演算（要件 6.1–6.5）: IEEE 754 のとおりで、0 除算も例外にせず無限大・NaN を積む。累乗は `Math.pow`、
+ * - 浮動小数点演算（要件 6.1–6.6）: IEEE 754 のとおりで、0 除算も例外にせず無限大・NaN を積む。累乗と整数乗（指数は Int）は `Math.pow`、
  *   min / max は `Math.min` / `Math.max`（NaN の伝播、-0.0 < 0.0）。絶対値・符号反転は符号ビットだけを変える
  *   （NaN の内容も保つためビット列のまま演算する）。特殊値の判定は 1 / 0 を Int スタックに積む。
  * - 比較（要件 7.1–7.4）: 結果は Int スタックに -1・0・1 で積み、Float / Double でどちらかが NaN なら [UNORDERED]。
@@ -127,12 +127,14 @@ internal fun Mcvm.execNumeric(op: Int, function: FrameImage, instrStart: Int) {
         I.ICMP -> { val a = popInt(); val b = popInt(); pushInt(intCmp(b, a)) }
         I.LCMP -> { val a = popLong(); val b = popLong(); pushInt(longCmp(b, a)) }
 
-        // Float の演算（要件 6.1–6.5, 7.2, 7.3）
+        // Float の演算（要件 6.1–6.6, 7.2, 7.3）
         I.FADD -> { val a = popFloat(); val b = popFloat(); pushFloat(b + a) }
         I.FSUB -> { val a = popFloat(); val b = popFloat(); pushFloat(b - a) }
         I.FMUL -> { val a = popFloat(); val b = popFloat(); pushFloat(b * a) }
         I.FDIV -> { val a = popFloat(); val b = popFloat(); pushFloat(b / a) }
         I.FPOW -> { val a = popFloat(); val b = popFloat(); pushFloat(b.pow(a)) }
+        // 整数乗（要件 6.6）: 指数は Int、Math.pow(b, a.toDouble()) と同じ規則
+        I.FPOWI -> { val a = popInt(); val b = popFloat(); pushFloat(b.pow(a)) }
         I.FMIN -> { val a = popFloat(); val b = popFloat(); pushFloat(min(b, a)) }
         I.FMAX -> { val a = popFloat(); val b = popFloat(); pushFloat(max(b, a)) }
         I.FABS -> pushInt(popInt() and FLOAT_MAGNITUDE_MASK)
@@ -142,12 +144,13 @@ internal fun Mcvm.execNumeric(op: Int, function: FrameImage, instrStart: Int) {
         I.FISPINF -> pushInt((popFloat() == Float.POSITIVE_INFINITY).toInt())
         I.FISNINF -> pushInt((popFloat() == Float.NEGATIVE_INFINITY).toInt())
 
-        // Double の演算（要件 6.1–6.5, 7.2, 7.3）
+        // Double の演算（要件 6.1–6.6, 7.2, 7.3）
         I.DADD -> { val a = popDouble(); val b = popDouble(); pushDouble(b + a) }
         I.DSUB -> { val a = popDouble(); val b = popDouble(); pushDouble(b - a) }
         I.DMUL -> { val a = popDouble(); val b = popDouble(); pushDouble(b * a) }
         I.DDIV -> { val a = popDouble(); val b = popDouble(); pushDouble(b / a) }
         I.DPOW -> { val a = popDouble(); val b = popDouble(); pushDouble(b.pow(a)) }
+        I.DPOWI -> { val a = popInt(); val b = popDouble(); pushDouble(b.pow(a)) }
         I.DMIN -> { val a = popDouble(); val b = popDouble(); pushDouble(min(b, a)) }
         I.DMAX -> { val a = popDouble(); val b = popDouble(); pushDouble(max(b, a)) }
         I.DABS -> pushLong(popLong() and DOUBLE_MAGNITUDE_MASK)
