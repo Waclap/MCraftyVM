@@ -142,7 +142,7 @@ class InvokeApiTest {
     @Test
     fun `object entry removes the receiver together with the arguments`() {
         val kit = BytecodeTestKit()
-        kit.function("m(I;^test.Test)") { append(0xF0) }
+        kit.function("m(I;^test.Test)") { append(0xFF) }
         kit.confirm()
         val vm = kit.vm
         val below = kit.testClass.newInstance()
@@ -161,7 +161,7 @@ class InvokeApiTest {
     @Test
     fun `class entry of a non constructor removes only the arguments`() {
         val kit = BytecodeTestKit()
-        kit.function("f(I;^test.Test)") { append(0xF0) }
+        kit.function("f(I;^test.Test)") { append(0xFF) }
         kit.confirm()
         val vm = kit.vm
         val below = kit.testClass.newInstance()
@@ -177,7 +177,7 @@ class InvokeApiTest {
     @Test
     fun `model entry of a non constructor removes only the arguments`() {
         val kit = BytecodeTestKit()
-        val fn = kit.function("f(^test.Test)") { append(0xF0) }
+        val fn = kit.function("f(^test.Test)") { append(0xFF) }
         kit.confirm()
         val vm = kit.vm
         val below = kit.testClass.newInstance()
@@ -190,7 +190,7 @@ class InvokeApiTest {
     @Test
     fun `class entry of a constructor removes the receiver too`() {
         val kit = BytecodeTestKit()
-        kit.function("(I)") { append(0xF0) }
+        kit.function("(I)") { append(0xFF) }
         kit.confirm()
         val vm = kit.vm
         val below = kit.testClass.newInstance()
@@ -482,7 +482,7 @@ class InvokeApiTest {
     @Test
     fun `uncaught exception from a static constructor entry removes the receiver too`() {
         val kit = BytecodeTestKit()
-        kit.function("(I)") { append(0xF0) }
+        kit.function("(I)") { append(0xFF) }
         kit.confirm()
         val below = kit.testClass.newInstance()
         kit.vm.pushObject(below)
@@ -496,7 +496,7 @@ class InvokeApiTest {
     @Test
     fun `uncaught exception from a static entry removes only the arguments`() {
         val kit = BytecodeTestKit()
-        kit.function("f(I;^test.Test)") { append(0xF0) }
+        kit.function("f(I;^test.Test)") { append(0xFF) }
         kit.confirm()
         val below = kit.testClass.newInstance()
         kit.vm.pushObject(below)
@@ -595,7 +595,7 @@ class InvokeApiTest {
     @Test
     fun `uncaught exception from invokeMethod removes the receiver too`() {
         val kit = BytecodeTestKit()
-        kit.function("m(I;^test.Test)") { append(0xF0) }
+        kit.function("m(I;^test.Test)") { append(0xFF) }
         kit.confirm()
         for (call in listOf<(Mcvm) -> Unit>(
             { it.invokeMethod("m(I;^test.Test)") },

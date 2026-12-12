@@ -50,7 +50,7 @@ class ExceptionHandlingTest {
     @Test
     fun `throw records its own origin instead of a previous one`() {
         val payloadClass = vm.createClass("test.Payload")
-        val other = kit.function("other()") { append(0xF0) } // 未定義 opcode（pc 0）
+        val other = kit.function("other()") { append(0xFF) } // 未定義 opcode（pc 0）
         val fn = kit.function("test(^test.Payload)") {
             append(I.NULL_T, I.DROP_T) // throw を pc 2 に置く
             append(I.THROW)

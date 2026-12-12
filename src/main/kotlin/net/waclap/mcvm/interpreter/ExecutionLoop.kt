@@ -15,7 +15,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  *
  * 呼び出し前に活性化が入口フレームを作り、[entryDepth] にそのネスト数を渡す。
  * 1 命令の手順は、命令の先頭位置 `instrStart` の記録 → 命令数の計数（要件 16.1, 16.2）→ コード末尾の検査（要件 11.13）→
- * opcode の取り出し → 240 個の定数と未定義（要件 2.3）を持つ第 1 段の `when`。
+ * opcode の取り出し → 242 個の定数と未定義（要件 2.3）を持つ第 1 段の `when`。
  * 分岐・呼び出し・復帰・例外が無ければ、オペランドの直後の命令へ進む（要件 2.2）。
  *
  * フレームの関数定義・コード・Long / 文字列プール・アンカーテーブルは、確定後のみの読み出しのたびにフェーズの確認が入るため、
@@ -168,6 +168,7 @@ internal fun Mcvm.runLoop(entryDepth: Int) {
                     I.LSHL, I.LSHR, I.LINV, I.FADD, I.FSUB, I.FMUL, I.FDIV, I.FPOW, I.FMIN, I.FMAX, I.FABS, I.FNEG,
                     I.FCMP, I.FISNAN, I.FISPINF, I.FISNINF, I.DADD, I.DSUB, I.DMUL, I.DDIV, I.DPOW, I.DMIN, I.DMAX,
                     I.DABS, I.DNEG, I.DCMP, I.DISNAN, I.DISPINF, I.DISNINF, I.FG, I.FGE, I.FE, I.FNE, I.FL, I.FLE,
+                    I.FPOWI, I.DPOWI,
                     -> execNumeric(op, image, instrStart)
 
                     I.ANEW_Z, I.AGET_Z, I.ASET_Z, I.ASIZE_Z, I.ANEW_C, I.AGET_C, I.ASET_C, I.ASIZE_C, I.ANEW_B, I.AGET_B,

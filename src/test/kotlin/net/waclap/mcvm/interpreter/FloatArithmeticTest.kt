@@ -11,7 +11,7 @@ import net.waclap.mcvm.memory.AllocationMeter
 import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
 
 /**
- * Float / Double の四則・累乗・min / max・絶対値・符号反転・特殊値の判定（要件 6.1–6.5）と、`b 演算 a` のオペランド順（要件 2.5）。
+ * Float / Double の四則・累乗・整数乗・min / max・絶対値・符号反転・特殊値の判定（要件 6.1–6.6）と、`b 演算 a` のオペランド順（要件 2.5）。
  *
  * -0.0 と 0.0 を区別するため、結果はビット列で比較する（NaN の内容は演算では規定しないので `toBits` で正規化して比べる）。
  */
@@ -24,7 +24,8 @@ class FloatArithmeticTest {
         floatBinary.associateWith { 2 to 0 } +
             floatUnary.associateWith { 1 to 0 } +
             doubleBinary.associateWith { 0 to 2 } +
-            doubleUnary.associateWith { 0 to 1 },
+            doubleUnary.associateWith { 0 to 1 } +
+            mapOf(I.FPOWI to (2 to 0), I.DPOWI to (1 to 1)),
     )
 
     /** `b op a`（b を先に積む）の Float の結果。 */
@@ -34,6 +35,11 @@ class FloatArithmeticTest {
     private fun d(op: Int, b: Double, a: Double): Double =
         Double.fromBits(ops.long(op, longs = longArrayOf(b.toBits(), a.toBits())))
     private fun d(op: Int, a: Double): Double = Double.fromBits(ops.long(op, longs = longArrayOf(a.toBits())))
+
+    /** `fpowi` / `dpowi`: 底 [b] を先に、整数の指数 [a] を後に積んだ結果。 */
+    private fun fi(b: Float, a: Int): Float = Float.fromBits(ops.int(I.FPOWI, ints = intArrayOf(b.toBits(), a)))
+    private fun di(b: Double, a: Int): Double =
+        Double.fromBits(ops.long(I.DPOWI, ints = intArrayOf(a), longs = longArrayOf(b.toBits())))
 
     /** 特殊値の判定（Int を積む）。 */
     private fun fIs(op: Int, a: Float): Int = ops.int(op, ints = intArrayOf(a.toBits()))
@@ -54,6 +60,8 @@ class FloatArithmeticTest {
         assertBits(7.0, d(I.DSUB, 10.0, 3.0))
         assertBits(2.5, d(I.DDIV, 10.0, 4.0))
         assertBits(1000.0, d(I.DPOW, 10.0, 3.0))
+        assertBits(1000f, fi(10f, 3))
+        assertBits(0.25, di(2.0, -2))
     }
 
     // ---- 四則（要件 6.1） ----
@@ -120,6 +128,86 @@ class FloatArithmeticTest {
         assertBits(Double.NEGATIVE_INFINITY, d(I.DPOW, -0.0, -1.0))
         assertBits(Float.POSITIVE_INFINITY, f(I.FPOW, 0f, -1f))
         assertBits(0.25f, f(I.FPOW, 2f, -2f))
+    }
+
+    // ---- 整数乗（要件 6.6）: 底と同じ型での繰り返し二乗法、負の指数は最後に逆数 ----
+
+    @Test
+    fun `powi matches Math pow when every step is exact`() {
+        // 2 の累乗は途中も結果も正確なので、計算の順によらず Math.pow と一致する
+        for (b in listOf(2.0, -2.0, 0.5, -0.5)) for (a in -1022..1022) {
+            assertBits(Math.pow(b, a.toDouble()), di(b, a))
+        }
+        for (b in listOf(2f, -2f, 0.5f, -0.5f)) for (a in -126..126) {
+            assertBits(Math.pow(b.toDouble(), a.toDouble()).toFloat(), fi(b, a))
+        }
+        // 3 の累乗は Double で 3^33、Float で 3^15 まで正確。負の指数は正確な累乗の逆数（丸めは 1 回）
+        for (b in listOf(3.0, -3.0)) for (n in 0..33) {
+            val exact = Math.pow(b, n.toDouble())
+            assertBits(exact, di(b, n))
+            assertBits(1.0 / exact, di(b, -n))
+        }
+        for (b in listOf(3f, -3f)) for (n in 0..15) {
+            val exact = Math.pow(b.toDouble(), n.toDouble()).toFloat()
+            assertBits(exact, fi(b, n))
+            assertBits(1f / exact, fi(b, -n))
+        }
+    }
+
+    @Test
+    fun `powi of special values does not throw`() {
+        // 指数 0 は底にかかわらず 1
+        for (b in listOf(0.0, -0.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, 5.0)) {
+            assertBits(1.0, di(b, 0))
+            assertBits(1f, fi(b.toFloat(), 0))
+        }
+        assertTrue(di(Double.NaN, 1).isNaN())
+        assertTrue(di(Double.NaN, -1).isNaN())
+        assertTrue(fi(Float.NaN, Int.MIN_VALUE).isNaN())
+        // 0 の負の乗は 1 / ±0 で ±無限大（例外にしない）
+        assertBits(Double.POSITIVE_INFINITY, di(0.0, -1))
+        assertBits(Double.NEGATIVE_INFINITY, di(-0.0, -1))
+        assertBits(Double.POSITIVE_INFINITY, di(-0.0, -2))
+        assertBits(Float.POSITIVE_INFINITY, fi(0f, -1))
+        assertBits(Float.NEGATIVE_INFINITY, fi(-0f, -1))
+        assertBits(-0f, fi(-0f, 3))
+        assertBits(0f, fi(-0f, 2))
+        // 無限大
+        assertBits(Double.POSITIVE_INFINITY, di(Double.POSITIVE_INFINITY, 2))
+        assertBits(Double.NEGATIVE_INFINITY, di(Double.NEGATIVE_INFINITY, 3))
+        assertBits(Double.POSITIVE_INFINITY, di(Double.NEGATIVE_INFINITY, 2))
+        assertBits(0.0, di(Double.POSITIVE_INFINITY, -1))
+        assertBits(-0.0, di(Double.NEGATIVE_INFINITY, -1))
+        assertBits(-0f, fi(Float.NEGATIVE_INFINITY, -3))
+    }
+
+    @Test
+    fun `powi handles extreme exponents with the sign of odd powers`() {
+        // Int.MIN_VALUE の |a| は 2^31（偶数）、Int.MAX_VALUE は奇数
+        assertBits(1.0, di(1.0, Int.MIN_VALUE))
+        assertBits(1.0, di(-1.0, Int.MIN_VALUE))
+        assertBits(-1.0, di(-1.0, Int.MAX_VALUE))
+        assertBits(1.0, di(-1.0, Int.MAX_VALUE - 1))
+        assertBits(0.0, di(2.0, Int.MIN_VALUE))
+        assertBits(Double.POSITIVE_INFINITY, di(0.5, Int.MIN_VALUE))
+        assertBits(Double.POSITIVE_INFINITY, di(2.0, Int.MAX_VALUE))
+        assertBits(Double.NEGATIVE_INFINITY, di(-2.0, Int.MAX_VALUE))
+        assertBits(-0.0, di(-2.0, Int.MIN_VALUE + 1))
+        // Float にすると偶数の 2^31 に丸まる Int.MAX_VALUE でも、fpowi は奇数の指数として符号を保つ
+        assertBits(-1f, fi(-1f, Int.MAX_VALUE))
+        assertBits(1f, f(I.FPOW, -1f, Int.MAX_VALUE.toFloat()))
+        assertBits(1f, fi(-1f, Int.MIN_VALUE))
+        assertBits(0f, fi(2f, Int.MIN_VALUE))
+    }
+
+    @Test
+    fun `powi multiplies only in the type of the base`() {
+        // 1e20f の 2 乗は Float で無限大になるので、その逆数は 0（Double で計算すれば 1e-40 で 0 にならない）
+        assertBits(0f, fi(1e20f, -2))
+        assertTrue(Math.pow(1e20, -2.0).toFloat() != 0f)
+        // Double でも同じく、1e160 の 2 乗が無限大になり 0（Math.pow なら非正規化数の 1e-320）
+        assertBits(0.0, di(1e160, -2))
+        assertTrue(Math.pow(1e160, -2.0) != 0.0)
     }
 
     // ---- min / max（要件 6.3） ----
@@ -246,11 +334,13 @@ class FloatArithmeticTest {
             // Float: (i + 3) * 2 / 4 の累乗・min・max・abs・neg・比較・判定
             append(I.DUP_I, I.I2F, I.PUSH_1, 3, I.I2F, I.FADD, I.PUSH_1, 2, I.I2F, I.FMUL, I.PUSH_1, 4, I.I2F, I.FDIV)
             append(I.DUP_I, I.PUSH_1, 2, I.I2F, I.FPOW, I.FMIN, I.DUP_I, I.FMAX, I.FABS, I.FNEG, I.DUP_I, I.FSUB)
+            append(I.DUP_I, I.PUSH_1, 3, I.FPOWI, I.FMIN)
             append(I.DUP_I, I.FISNAN, I.DROP_I, I.DUP_I, I.FISPINF, I.DROP_I, I.DUP_I, I.FISNINF, I.DROP_I)
             append(I.DUP_I, I.FCMP, I.FG, I.FGE, I.FE, I.FNE, I.FL, I.FLE, I.DROP_I)
             // Double: 同様
             append(I.DUP_I, I.I2D, I.PUSH_1, 3, I.I2D, I.DADD, I.PUSH_1, 2, I.I2D, I.DMUL, I.PUSH_1, 4, I.I2D, I.DDIV)
             append(I.DUP_L, I.PUSH_1, 2, I.I2D, I.DPOW, I.DMIN, I.DUP_L, I.DMAX, I.DABS, I.DNEG, I.DUP_L, I.DSUB)
+            append(I.DUP_L, I.PUSH_1, 3, I.DPOWI, I.DMIN)
             append(I.DUP_L, I.DISNAN, I.DROP_I, I.DUP_L, I.DISPINF, I.DROP_I, I.DUP_L, I.DISNINF, I.DROP_I)
             append(I.DUP_L, I.DCMP, I.DROP_I)
             // 整数の比較

@@ -90,7 +90,7 @@ class RuntimeExceptionTest {
     fun `uncaught exception destroys every frame and restores all eight stacks to the base minus the arguments`() {
         kit.function("deep()") {
             pushOneOfEach()
-            append(0xF0) // 未定義 opcode
+            append(0xFF) // 未定義 opcode
         }
         kit.function(ALL_ARGS) {
             pushOneOfEach()
@@ -112,7 +112,7 @@ class RuntimeExceptionTest {
     fun `a stack already below the base stays where it is`() {
         kit.function("test(I)") {
             append(I.DROP_I, I.DROP_I) // 引数と、その下の呼び出し元の値まで取り出す
-            append(0xF0)
+            append(0xFF)
         }
         kit.confirm()
         vm.pushInt(1)
@@ -125,7 +125,7 @@ class RuntimeExceptionTest {
 
     @Test
     fun `fewer arguments than the signature are cleaned up to the bottom and still reported as a runtime exception`() {
-        kit.function("test(I;I;T;^test.Thrown)") { append(0xF0) } // 未定義 opcode
+        kit.function("test(I;I;T;^test.Thrown)") { append(0xFF) } // 未定義 opcode
         kit.confirm()
         // 引数の数がシグネチャより少ない（基準位置が負になる）入口でも、後始末はスタックの底で止まる（要件 17.1, 17.3）
         for (call in listOf<(Mcvm) -> Unit>(
@@ -493,7 +493,7 @@ class RuntimeExceptionTest {
             firstPc = codeSize
             append(I.IDIV, I.RET)
         }
-        kit.function("second()") { append(0xF0) }
+        kit.function("second()") { append(0xFF) }
         kit.native("bridge()") { m ->
             val mcvm = m as Mcvm
             val saved = assertFailsWith<McvmRuntimeException> { mcvm.invokeStatic("test.Test", "first()") }

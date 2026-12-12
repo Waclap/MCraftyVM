@@ -20,7 +20,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
 private typealias Sample = BytecodeTestKit.() -> Unit
 
 /**
- * 全 240 opcode の網羅テスト（要件 19.1, 20.3）。
+ * 全 242 opcode の網羅テスト（要件 19.1, 20.3）。
  *
  * opcode → 最小のサンプルプログラムと期待結果の表（[samples]）を全件実行し、表が定義済みの opcode
  * （[McvmInstructionSet] の定義と [McvmPrimitiveInstructions] の定数）をすべて含むことを検査する。
@@ -32,10 +32,10 @@ class OpcodeCoverageTest {
     // ---- 網羅の検査（要件 19.1, 20.3） ----
 
     @Test
-    fun `defined opcodes are exactly the 240 constants of the primitive instructions`() {
-        assertEquals(240, definedOpcodes.size)
+    fun `defined opcodes are exactly the 242 constants of the primitive instructions`() {
+        assertEquals(242, definedOpcodes.size)
         assertEquals(definedOpcodes.size, I.COUNT)
-        assertEquals((0x00..0xEF).toList(), definedOpcodes)
+        assertEquals((0x00..0xF1).toList(), definedOpcodes)
         assertEquals(definedOpcodes, declaredOpcodes)
     }
 
@@ -43,7 +43,7 @@ class OpcodeCoverageTest {
     fun `the sample table covers every defined opcode and nothing else`() {
         assertEquals(emptyList(), missingOpcodes(samples.keys), "見本の無い opcode")
         assertEquals(emptyList(), samples.keys.filterNot(McvmInstructionSet::isDefined), "未定義の opcode の見本")
-        assertEquals(240, samples.size)
+        assertEquals(242, samples.size)
     }
 
     @Test
@@ -128,7 +128,7 @@ class OpcodeCoverageTest {
         fun missingOpcodes(covered: Set<Int>): List<String> =
             (definedOpcodes + declaredOpcodes).distinct().sorted().filterNot(covered::contains).map(McvmInstructionSet::nameOf)
 
-        /** opcode → 最小のサンプルプログラムと期待結果（全 240 個）。 */
+        /** opcode → 最小のサンプルプログラムと期待結果（全 242 個）。 */
         val samples: Map<Int, Sample> = SampleTable().apply {
             constantsAndHolders()
             conversions()
@@ -313,13 +313,14 @@ private fun SampleTable.integerArithmetic() {
     long(I.LINV, -1L) { constLong(0L) }
 }
 
-/** Float / Double の演算と比較（要件 6.1–6.5, 7.1）。 */
+/** Float / Double の演算と比較（要件 6.1–6.6, 7.1）。 */
 private fun SampleTable.floatingArithmetic() {
     float(I.FADD, 3.75f) { constFloat(1.5f); constFloat(2.25f) }
     float(I.FSUB, -0.75f) { constFloat(1.5f); constFloat(2.25f) }
     float(I.FMUL, 3f) { constFloat(1.5f); constFloat(2f) }
     float(I.FDIV, Float.POSITIVE_INFINITY) { constFloat(1f); constFloat(0f) }
     float(I.FPOW, 8f) { constFloat(2f); constFloat(3f) }
+    float(I.FPOWI, 0.125f) { constFloat(2f); constInt(-3) }
     float(I.FMIN, -2f) { constFloat(1.5f); constFloat(-2f) }
     float(I.FMAX, 1.5f) { constFloat(1.5f); constFloat(-2f) }
     float(I.FABS, 2.5f) { constFloat(-2.5f) }
@@ -334,6 +335,7 @@ private fun SampleTable.floatingArithmetic() {
     double(I.DMUL, 3.0) { constDouble(1.5); constDouble(2.0) }
     double(I.DDIV, Double.NEGATIVE_INFINITY) { constDouble(-1.0); constDouble(0.0) }
     double(I.DPOW, 0.5) { constDouble(2.0); constDouble(-1.0) }
+    double(I.DPOWI, -27.0) { constDouble(-3.0); constInt(3) }
     double(I.DMIN, -2.0) { constDouble(1.5); constDouble(-2.0) }
     double(I.DMAX, 1.5) { constDouble(1.5); constDouble(-2.0) }
     double(I.DABS, 2.5) { constDouble(-2.5) }

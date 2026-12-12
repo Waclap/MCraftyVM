@@ -7,7 +7,7 @@ package net.waclap.mcvm.interpreter
  * MCrafty VM の全 opcode の名前付き定数（要件 19.1）。
  *
  * 定数名は `docs/instruction-set.md` の命令名を大文字にしたもの（`push_1` → [PUSH_1]、`str_ex` → [STR_EX]、`fun` → [FUN]）で、
- * 値は memo の命令表と 1 対 1 に対応する（0x00〜0xEF の全 240 個、欠番なし）。
+ * 値は memo の命令表と 1 対 1 に対応する（0x00〜0xF1 の全 242 個、欠番なし）。
  * 命令名・オペランド形式は [McvmInstructionSet] から取得する。
  */
 object McvmPrimitiveInstructions {
@@ -491,7 +491,11 @@ object McvmPrimitiveInstructions {
     const val INC = 0xEE
     /** `dec` （オペランド `#0 $1`） */
     const val DEC = 0xEF
+    /** `fpowi` */
+    const val FPOWI = 0xF0
+    /** `dpowi` */
+    const val DPOWI = 0xF1
 
-    /** 定義済み opcode の数（240）。定義済み opcode は `0 until COUNT` の範囲を隙間なく占める。 */
-    const val COUNT = 0xF0
+    /** 定義済み opcode の数（242）。定義済み opcode は `0 until COUNT` の範囲を隙間なく占める。 */
+    const val COUNT = 0xF2
 }

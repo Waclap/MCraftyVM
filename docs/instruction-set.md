@@ -1,6 +1,6 @@
 # 命令セット
 
-MCrafty VM の全 240 命令（opcode 0x00〜0xEF）のリファレンスです。Kotlin では `McvmPrimitiveInstructions` の定数（命令名を大文字にしたもの。`push_1` → `PUSH_1`）で書けます。
+MCrafty VM の全 242 命令（opcode 0x00〜0xF1）のリファレンスです。Kotlin では `McvmPrimitiveInstructions` の定数（命令名を大文字にしたもの。`push_1` → `PUSH_1`）で書けます。
 
 ## 表記
 
@@ -170,7 +170,7 @@ Int の演算と同じ規則です。`lshl`・`lshr` のシフト量は Int ス�
 
 ## Float の演算
 
-Float は Int スタック上のビット列として扱います。`fcmp` は、どちらかが NaN なら `UNORDERED`（`Int.MIN_VALUE`）を積みます。
+Float は Int スタック上のビット列として扱います。`fcmp` は、どちらかが NaN なら `UNORDERED`（`Int.MIN_VALUE`）を積みます。`fpowi` は整数の指数 `a` を底 `b` の上に積んで使います。`ipow` と同じ繰り返し二乗法で `b` の `|a|` 乗を Float の乗算だけで計算し、`a` が負ならその逆数（`1 / b^|a|`）を積みます。`a` が 0 なら `b` にかかわらず 1 で、例外は投げません（0 の負の乗は ±無限大）。途中の値も Float なので、`Math.pow`（`fpow`）とは丸め誤差や桁あふれで結果が異なることがあります（例: `fpowi(1e20, -2)` は 1e20 の 2 乗が無限大になるので 0）。
 
 | opcode | 命令      | オペランド | 動作                                                                                    |
 |--------|-----------|------------|-----------------------------------------------------------------------------------------|
@@ -187,10 +187,11 @@ Float は Int スタック上のビット列として扱います。`fcmp` は�
 | 0x55   | `fisnan`  |            | `a = Float.fromBits(pop_i()); push_i(if (a.isNan()) 1 else 0);`                         |
 | 0x56   | `fispinf` |            | `a = Float.fromBits(pop_i()); push_i(if (a == Float.POSITIVE_INFINITY) 1 else 0);`      |
 | 0x57   | `fisninf` |            | `a = Float.fromBits(pop_i()); push_i(if (a == Float.NEGATIVE_INFINITY) 1 else 0);`      |
+| 0xF0   | `fpowi`   |            | `a = pop_i(); b = Float.fromBits(pop_i()); push_i(powi(b, a).toBits());`（b の a 乗）    |
 
 ## Double の演算
 
-Double は Long スタック上のビット列として扱います。`dcmp` は、どちらかが NaN なら `UNORDERED`（`Int.MIN_VALUE`）を積みます。
+Double は Long スタック上のビット列として扱います。`dcmp` は、どちらかが NaN なら `UNORDERED`（`Int.MIN_VALUE`）を積みます。`dpowi` は整数の指数 `a` を Int スタックから取り出し、`fpowi` と同じ繰り返し二乗法を Double の乗算だけで行います。`a` が 0 なら `b` にかかわらず 1 で、例外は投げません。
 
 | opcode | 命令      | オペランド | 動作                                                                                      |
 |--------|-----------|------------|-------------------------------------------------------------------------------------------|
@@ -207,6 +208,7 @@ Double は Long スタック上のビット列として扱います。`dcmp` は
 | 0x62   | `disnan`  |            | `a = Double.fromBits(pop_l()); push_i(if (a.isNan()) 1 else 0);`                          |
 | 0x63   | `dispinf` |            | `a = Double.fromBits(pop_l()); push_i(if (a == Double.POSITIVE_INFINITY) 1 else 0);`      |
 | 0x64   | `disninf` |            | `a = Double.fromBits(pop_l()); push_i(if (a == Double.NEGATIVE_INFINITY) 1 else 0);`      |
+| 0xF1   | `dpowi`   |            | `a = pop_i(); b = Double.fromBits(pop_l()); push_l(powi(b, a).toBits());`（b の a 乗）     |
 
 ## 比較と分岐
 
