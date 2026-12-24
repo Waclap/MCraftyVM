@@ -17,7 +17,8 @@ import net.fabricmc.fabric.api.message.v1.ServerMessageEvents
  *
  * ほかに、シナリオの補助として次のイベントを登録する。
  * - サーバー tick の終わり: 次の tick 以降に予約した処理（M10）を実行する。
- * - コマンドによるメッセージの放送の直前: M14 の再帰用の入口（[ManualScenarios.allowCommandMessage]）。
+ * - コマンドによるメッセージの放送の直前: M14 の再帰用の入口と、`src` で始まる名前のシナリオの source の記録
+ *   （[ManualScenarios.allowCommandMessage]）。
  * - サーバーの停止: 未実行の予約を捨てる。
  */
 object McvmTestmod : ModInitializer {
@@ -33,8 +34,8 @@ object McvmTestmod : ModInitializer {
                 source.server.execute { ManualScenarios.run(name, source) }
             }
         }
-        ServerMessageEvents.ALLOW_COMMAND_MESSAGE.register { message, _, _ ->
-            ManualScenarios.allowCommandMessage(message.signedContent())
+        ServerMessageEvents.ALLOW_COMMAND_MESSAGE.register { message, source, _ ->
+            ManualScenarios.allowCommandMessage(message.signedContent(), source)
         }
         ServerTickEvents.END_SERVER_TICK.register { ManualScenarios.onEndServerTick() }
         ServerLifecycleEvents.SERVER_STOPPED.register { ManualScenarios.onServerStopped() }

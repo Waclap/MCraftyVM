@@ -23,9 +23,10 @@ internal const val NO_ENTRY = -1
  * 2. 現在のフレームに同じ項目の有効な記録があれば、その記録とそれより後にこのフレームで作られた記録を破棄する。
  *    `tryend` を通らずに try の先頭へ戻るループでも、1 つのフレームで同じ項目の有効な記録を高々 1 つに保つ（要件 14.12）。
  * 3. 8 種類すべてのスタックの現在の位置を、項目番号をタグとして vm-memory の記録領域に記録する（要件 14.5）。
+ * 4. source スタックの現在の深さ（無ければ 0）を、記録の番号の位置に書く（vm-source-instructions 要件 5.1）。
  *
- * 記録はインタプリタが持たず、vm-memory の記録領域にある。検索は現在のフレームの記録だけを対象にするため、
- * 呼び出し元・呼び出し先（同じ関数の再帰を含む）の記録とは混ざらない（要件 14.19）。
+ * 記録は、source スタックの深さ（[Mcvm.trySourceDepths]）を除いて、vm-memory の記録領域にある。
+ * 検索は現在のフレームの記録だけを対象にするため、呼び出し元・呼び出し先（同じ関数の再帰を含む）の記録とは混ざらない（要件 14.19）。
  * 記録数が上限（`maxStackMarks`）に達していれば vm-memory が `STACK_MARK_OVERFLOW` を通知し、主ループの変換で
  * スタック溢れの組み込み例外になる。解放した場合は記録数が減っているため、超過は既存の記録が無い場合にだけ起き、
  * 既存の記録とスタックは変わらない（要件 14.18）。確保しない。
@@ -39,7 +40,8 @@ internal fun Mcvm.beginTry(image: FrameImage, entry: Int, instrStart: Int) {
     requireEntry(image, entry, instrStart)
     val existing = findStackMark(entry)
     if (!existing.isNone) releaseStacks(existing)
-    markStacks(entry)
+    val mark = markStacks(entry)
+    trySourceDepths[mark.id] = sourceStack?.depth ?: 0
 }
 
 /**
@@ -111,7 +113,8 @@ internal fun findEntry(image: FrameImage, pos: Int): Int {
  * 1. 発生位置（現在のフレームでは [faultPc]、巻き戻した後の呼び出し元では戻り先の 1 つ前＝呼び出し命令の最後のバイト）で
  *    [findEntry] により項目を選ぶ（要件 14.3）。
  * 2. 項目が選ばれ、このフレームにその項目の記録があれば、8 種のスタックを記録の位置へ戻し（下まで取り出していた分は
- *    参照型が null・Int / Long が不定の要素として戻る。要件 14.6）、その記録と後の記録を破棄し（要件 14.4）、
+ *    参照型が null・Int / Long が不定の要素として戻る。要件 14.6）、source スタックを記録した深さまで取り除き
+ *    （既に浅ければそのまま。vm-source-instructions 要件 5.2, 5.5）、その記録と後の記録を破棄し（要件 14.4）、
  *    例外オブジェクトを Object スタックに積んでフレームの `pc` をハンドラーの位置にする。
  *    積む空きが無ければこのフレームでは捕捉せず、スタック溢れの組み込み例外に置き換えて伝播へ進む（要件 14.10）。
  * 3. 項目が選ばれたが記録が無ければ（`try` を通らずに区間に入った場合など）捕捉せず、項目番号と元の例外のクラス名を
@@ -142,6 +145,7 @@ internal fun Mcvm.unwind(exception: McvmObject, faultPc: Int, entryDepth: Int): 
                 current = noRecord(entry, current, image, pos)
             } else {
                 restoreStacks(mark)
+                sourceStack?.rewind(trySourceDepths[mark.id])
                 releaseStacks(mark)
                 if (stackDepth(StackType.OBJECT) < config.objectStackSize) {
                     pushObject(current)

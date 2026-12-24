@@ -10,7 +10,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import net.waclap.mcvm.interpreter.BuiltinExceptionKind
+import net.waclap.mcvm.interpreter.FakeVmSourceStack
 import net.waclap.mcvm.interpreter.Mcvm
+import net.waclap.mcvm.interpreter.McvmCommandException
+import net.waclap.mcvm.interpreter.McvmCommandExecutor
 import net.waclap.mcvm.interpreter.McvmRuntimeException
 import net.waclap.mcvm.memory.McvmObject
 import net.waclap.mcvm.memory.StackType
@@ -28,14 +31,15 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  * vm-interpreter の [Mcvm] に関数を登録して確定し、テストで作成したクラスだけを明示して書き出す。
  * 新しい [Mcvm] に同じネイティブ処理を結び付けて読み込み・確定し、同じ引数で呼んだときの型別スタックの値と
  * 実行時例外の有無（例外クラス名）が書き出し元と一致することを確かめる。
+ * source を切り替える命令（vm-source-instructions 要件 6.10）は、コマンドを実行した source の並びも比べる。
  *
  * このファイルだけが `net.waclap.mcvm.interpreter` に依存する（テスト時のみの依存）。
  */
 class ExecutionRoundTripTest {
     /** 書き出し元と読み込み先の、どちらも確定済みでまだ何も実行していない VM の組。 */
-    private class RoundTrip(binder: NativeBinder = BINDER) {
+    private class RoundTrip(binder: NativeBinder = BINDER, build: (Mcvm) -> List<McvmClass> = ::buildClasses) {
         val source: Mcvm = Mcvm.create()
-        val created: List<McvmClass> = buildClasses(source)
+        val created: List<McvmClass> = build(source)
         val bytes: ByteArray
         val loaded: Mcvm = Mcvm.create()
         val loadedClasses: List<McvmClass>
@@ -160,6 +164,47 @@ class ExecutionRoundTripTest {
         assertEquals(secondSource, secondLoaded)
     }
 
+    // ---- source を切り替える命令（vm-source-instructions 要件 6.10） ----
+
+    @Test
+    fun `functions with source instructions behave the same in both VMs`() {
+        val trip = RoundTrip(build = ::buildSourceClasses)
+        val fromSource = SourceObserver(trip.source)
+        val fromLoaded = SourceObserver(trip.loaded)
+        val inner = listOf("at-1:inner", "at-2:inner")
+        val cases = listOf(
+            // bob で break するので carol には進まない。at-2 の失敗は内側の try が捕捉し、反復は続く
+            SourceCase(
+                "each(T)I", "as @a", expect(ints = listOf(210)),
+                listOf("alice:outer") + inner + "alice:stop" + "bob:outer" + inner + "bob:stop" + "server:after",
+            ),
+            // 最後まで反復して終わる
+            SourceCase(
+                "each(T)I", "as @s", expect(ints = listOf(105)),
+                listOf("carol:outer") + inner + "carol:stop" + "server:after",
+            ),
+            // 対象なし
+            SourceCase("each(T)I", "as @none", expect(ints = listOf(0)), listOf("server:after")),
+            // 反復の本体の失敗を外側の try が捕捉し、起点の source へ巻き戻す
+            SourceCase("each(T)I", "as @e", expect(ints = listOf(-1)), listOf("zombie:outer", "server:handler")),
+            // 展開の失敗
+            SourceCase("each(T)I", "bad", expect(ints = listOf(-1)), listOf("server:handler")),
+            // 捕捉されない失敗
+            SourceCase(
+                "uncaught(T)", "as @e", expect(failure = BuiltinExceptionKind.COMMAND.className), listOf("zombie:outer"),
+            ),
+        )
+
+        for (case in cases) {
+            val label = "${case.signature} ${case.modifiers}"
+            val expected = fromSource.observe(case)
+            assertEquals(case.expected, expected.outcome, "source: $label")
+            assertEquals(case.commands, expected.commands, "source: $label")
+            assertEquals(listOf("server"), expected.remaining, "source: $label")
+            assertEquals(expected, fromLoaded.observe(case), "loaded: $label")
+        }
+    }
+
     // ---- 明示しない書き出しの扱い ----
 
     @Test
@@ -187,6 +232,54 @@ class ExecutionRoundTripTest {
         val expected: Outcome,
     )
 
+    /** source を切り替える関数の 1 回の呼び出しの確認内容。[commands] は `"source:コマンド"` の実行順。 */
+    private class SourceCase(
+        val signature: String,
+        val modifiers: String,
+        val expected: Outcome,
+        val commands: List<String>,
+    )
+
+    /**
+     * source を切り替える関数の 1 回の呼び出しで観測した内容。
+     *
+     * @property commands 実行したコマンドと、そのときの source。
+     * @property operations source スタックへの操作（固定の修飾文字列かどうかと、巻き戻しの深さを含む）。
+     * @property remaining 呼び出し後に source スタックに残った要素の source（上から順）。
+     * @property instructions 実行した命令数。
+     */
+    private data class SourceObservation(
+        val outcome: Outcome,
+        val commands: List<String>,
+        val operations: List<String>,
+        val remaining: List<String?>,
+        val instructions: Long,
+    )
+
+    /** [vm] に文字列を source とする実行器を設置し、呼び出しごとの動作を観測する。 */
+    private class SourceObserver(private val vm: Mcvm) {
+        /** 起点の `server` だけを積んだ source スタックで [case] を実行する。 */
+        fun observe(case: SourceCase): SourceObservation {
+            val sources = FakeVmSourceStack().apply {
+                push("server")
+                expansions += EXPANSIONS
+            }
+            val commands = ArrayList<String>()
+            val executor = McvmCommandExecutor { command ->
+                val call = "${sources.currentSource}:$command"
+                commands += call
+                if (call in FAILING_CALLS) throw McvmCommandException("failed: $call")
+                COMMAND_RESULTS[call] ?: 0
+            }
+            vm.installCommandExecutor(executor, { command, _ -> executor.execute(command) }, sources)
+            val outcome = vm.outcome(SOURCES, case.signature) { pushString(case.modifiers) }
+            val instructions = vm.instructionCount.toLong()
+            val operations = sources.calls.toList()
+            val remaining = List(sources.depth) { sources.currentSource.also { sources.rewind(sources.depth - 1) } }
+            return SourceObservation(outcome, commands, operations, remaining, instructions)
+        }
+    }
+
     private companion object {
         const val MAIN = "rt.Main"
         const val SHAPE = "rt.Shape"
@@ -195,6 +288,22 @@ class ExecutionRoundTripTest {
         const val NORMAL_INIT = "rt.NormalInit"
         const val NATIVE_INIT = "rt.NativeInit"
         const val BAD_INIT = "rt.BadInit"
+        const val SOURCES = "rt.Sources"
+
+        /** 修飾文字列ごとの展開の結果。`bad` は登録しない（展開に失敗する）。 */
+        val EXPANSIONS = mapOf(
+            "as @a" to listOf("alice", "bob", "carol"),
+            "as @s" to listOf("carol"),
+            "as @none" to emptyList(),
+            "as @e" to listOf("zombie", "alice"),
+            "at @s" to listOf("at-1", "at-2"),
+        )
+
+        /** 失敗させるコマンド（`"source:コマンド"`）。 */
+        val FAILING_CALLS = setOf("at-2:inner", "zombie:outer")
+
+        /** 0 以外を返すコマンドの結果。 */
+        val COMMAND_RESULTS = mapOf("at-1:inner" to 5, "bob:stop" to 1)
 
         /** テストで作成するクラスの名前（作成順）。 */
         val CLASS_NAMES = listOf(MAIN, SHAPE, SQUARE, OOPS, NORMAL_INIT, NATIVE_INIT, BAD_INIT)
@@ -291,6 +400,93 @@ class ExecutionRoundTripTest {
         fun FrameImage.jumpIf(cond: Int, target: Int) {
             append(I.ICMP, cond, I.SETF)
             op(I.JIF, target)
+        }
+
+        /** 固定コマンドの命令 [op]（`rund` / `evald`）を書き込む。 */
+        fun FrameImage.command(op: Int, command: String) = op(op, addStringPool(command))
+
+        /**
+         * source を切り替える 4 命令と、反復の内側・外側の `try` を含むクラスを [vm] に登録する。
+         *
+         * `each(T)I` は次の処理と同じ（引数は外側の動的な修飾文字列）。
+         * ```
+         * try {
+         *     with (引数) { outer; with ("at @s") { try { n += inner } catch { n += 100 } }; if (stop == 1) break }
+         *     after; return n
+         * } catch { handler; return -1 }
+         * ```
+         */
+        fun buildSourceClasses(vm: Mcvm): List<McvmClass> {
+            val sources = vm.createClass(SOURCES)
+            sources.createNormalFun("each(T)I", varSize = 2, stringHolderSize = 1).apply {
+                val outerStart = createAnchor()
+                val outerEnd = createAnchor()
+                val outerHandler = createAnchor()
+                val innerStart = createAnchor()
+                val innerEnd = createAnchor()
+                val innerHandler = createAnchor()
+                // 例外テーブルは登録順に探すので、内側を先に登録する
+                val innerTry = addExceptionHandler(innerStart, innerEnd, innerHandler)
+                val outerTry = addExceptionHandler(outerStart, outerEnd, outerHandler)
+                val outerLoop = createAnchor()
+                val innerLoop = createAnchor()
+                val innerDone = createAnchor()
+                val breakOuter = createAnchor()
+                val outerDone = createAnchor()
+
+                op(I.POP_T, 0); op(I.STORE, 1)
+                constInt(0); op(I.STORE, 0)
+                op(I.TRY, outerTry)
+                placeAnchor(outerStart)
+                op(I.PUSH_T, 1)
+                append(I.SRC_WITH)
+                placeAnchor(outerLoop)
+                op(I.SRC_NEXT, outerDone)
+                command(I.RUND, "outer")
+                command(I.SRC_WITHD, "at @s")
+                placeAnchor(innerLoop)
+                op(I.SRC_NEXT, innerDone)
+                op(I.TRY, innerTry)
+                placeAnchor(innerStart)
+                command(I.EVALD, "inner")
+                op(I.LOAD, 0); append(I.IADD); op(I.STORE, 0)
+                op(I.TRYEND, innerTry)
+                placeAnchor(innerEnd)
+                op(I.JMP, innerLoop)
+                placeAnchor(innerHandler)
+                append(I.DROP_O)
+                op(I.LOAD, 0); constInt(100); append(I.IADD); op(I.STORE, 0)
+                op(I.JMP, innerLoop)
+                placeAnchor(innerDone)
+                command(I.EVALD, "stop"); constInt(1); jumpIf(I.FE, breakOuter)
+                op(I.JMP, outerLoop)
+                placeAnchor(breakOuter)
+                append(I.SRC_POP)
+                placeAnchor(outerDone)
+                command(I.RUND, "after")
+                op(I.TRYEND, outerTry)
+                placeAnchor(outerEnd)
+                op(I.LOAD, 0)
+                append(I.RET)
+                placeAnchor(outerHandler)
+                append(I.DROP_O)
+                command(I.RUND, "handler")
+                constInt(-1)
+                append(I.RET)
+            }
+            // 反復の本体の失敗を捕捉しない
+            sources.createNormalFun("uncaught(T)").apply {
+                val loop = createAnchor()
+                val end = createAnchor()
+                append(I.SRC_WITH)
+                placeAnchor(loop)
+                op(I.SRC_NEXT, end)
+                command(I.RUND, "outer")
+                op(I.JMP, loop)
+                placeAnchor(end)
+                append(I.RET)
+            }
+            return listOf(sources)
         }
 
         /**

@@ -123,19 +123,38 @@ internal fun Mcvm.executeCommandTranslated(
     callerPc: Int = -1,
     fixed: Boolean = false,
 ): Int {
-    val executor = commandExecutor
-        ?: throw VmThrow(newException(BuiltinExceptionKind.COMMAND, "no command executor for command: $command", caller, callerPc))
+    val executor = requireCommandExecutor(command, caller, callerPc)
     try {
         val route = commandFromVm
         return if (route != null) route.execute(command, fixed) else executor.execute(command)
     } catch (e: Throwable) {
-        if ((e is McvmInstructionLimitException && isOwn(e)) || e is Error || e is VmThrow) throw e
-        if ((e is McvmRuntimeException && isOwn(e)) || (e is NativeThrow && e.vm === this)) {
-            throw VmThrow(toVmException(e, caller, callerPc))
-        }
-        val detail = if (e is McvmCommandException) e.message else "${e.javaClass.name}: ${e.message}"
-        throw VmThrow(newException(BuiltinExceptionKind.COMMAND, "command failed: $command: $detail", caller, callerPc))
+        throw translateCommandFailure(e, command, caller, callerPc)
     }
+}
+
+/**
+ * 設定されているコマンドの実行器を返す。無ければ、[command]（コマンドまたは修飾文字列）を示すコマンド失敗を投げる
+ * （要件 13.6。vm-source-instructions 要件 2.6）。
+ *
+ * @throws VmThrow 実行器が無いとき。
+ */
+internal fun Mcvm.requireCommandExecutor(command: String, caller: McvmFunction?, callerPc: Int): McvmCommandExecutor =
+    commandExecutor
+        ?: throw VmThrow(newException(BuiltinExceptionKind.COMMAND, "no command executor for command: $command", caller, callerPc))
+
+/**
+ * コマンドの実行または修飾の展開で起きた [e] を、代わりに投げる例外に変換する（要件 13.7, 17.4, 17.7, 18.12）。
+ * 規則は [executeCommandTranslated] の説明のとおり。この VM の打ち切り・[Error]・[VmThrow] は [e] をそのまま返す。
+ *
+ * @param command 失敗したコマンド、または修飾文字列。
+ */
+internal fun Mcvm.translateCommandFailure(e: Throwable, command: String, caller: McvmFunction?, callerPc: Int): Throwable {
+    if ((e is McvmInstructionLimitException && isOwn(e)) || e is Error || e is VmThrow) return e
+    if ((e is McvmRuntimeException && isOwn(e)) || (e is NativeThrow && e.vm === this)) {
+        return VmThrow(toVmException(e, caller, callerPc))
+    }
+    val detail = if (e is McvmCommandException) e.message else "${e.javaClass.name}: ${e.message}"
+    return VmThrow(newException(BuiltinExceptionKind.COMMAND, "command failed: $command: $detail", caller, callerPc))
 }
 
 /**

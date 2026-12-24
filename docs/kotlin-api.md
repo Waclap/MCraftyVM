@@ -93,7 +93,7 @@ fn.append(I.LOAD); fn.appendIndex(3)     // load $3
 |----------|--------|----------|
 | `addSignaturePool(text)` / `addSignaturePools(vararg)` | メソッドシグネチャ | `fun`・`method`・`init` |
 | `addClassPool("^name")` / `addClassPools(vararg)` | クラスシグネチャ | `fun`・`init`・`isinst`・`checkchild`・`mget_*`・`mset_*` |
-| `addStringPool(value)` / `addStringPools(vararg)` | 文字列 | `string`・`str_ex`・`rund`・`evald` |
+| `addStringPool(value)` / `addStringPools(vararg)` | 文字列 | `string`・`str_ex`・`rund`・`evald`・`src_withd` |
 | `addLongPool(value)` / `addLongPools(vararg)` | Long | `long`・`long_ex` |
 | `addCommandArray(vararg commands)` | コマンド配列 | `runall` |
 
@@ -108,7 +108,7 @@ fn.append(I.STRING); fn.appendIndex(hello)
 
 ### アンカー（ジャンプ先）
 
-ジャンプ命令は、コードの位置を直接ではなく、アンカーの番号で指定します。
+ジャンプ命令（反復の終わりに分岐する `src_next` を含む）は、コードの位置を直接ではなく、アンカーの番号で指定します。
 
 | メソッド | 内容 |
 |----------|------|
@@ -297,6 +297,7 @@ val area = vm.popDouble()
 - 引数は呼び出す前にスタックに積み、戻り値は呼び出した後にスタックから取り出します。
 - 同じシグネチャを何度も呼ぶなら、`vm.signature(text)` で解析した `MethodSignature` を使うと、毎回の解析を省けます。
 - 呼び出した関数の中で例外が捕捉されなかったときは `McvmRuntimeException` を投げます。このとき、その呼び出しで積まれたスタックの値（引数を含む）は取り除かれます。VM はそのまま次の呼び出しに使えます。
+- コマンドの文脈（source）も同じように、呼び出した時点の深さに戻ります。その間に `pushSource` で積んだままの文脈も取り除かれます。正常に終わったときは、残った反復要素だけが取り除かれます（[例外と文脈の巻き戻し](minecraft.md#例外と文脈の巻き戻し)）。
 
 `McvmClass` の `invoke`（`clazz("foo()")`）と `McvmObject` の `invoke`（`obj("foo()")`）でも呼び出せます。これらは関数が見つからないときに `McvmModelException` を投げます。
 
@@ -399,8 +400,8 @@ VM の作成時に、次の組み込み例外クラスが登録されます。`m
 | `mcvm.lang.MethodNotFoundException` | 呼び出す関数が見つからない |
 | `mcvm.lang.NegativeArraySizeException` | 負の大きさの配列の作成 |
 | `mcvm.lang.StackOverflowException` | スタック・呼び出しの深さ・変数領域の上限を超えた |
-| `mcvm.lang.InvalidCodeException` | 不正なバイトコード（未定義の opcode、変数・ホルダー・プール・アンカー・フィールド・メンバーの番号の範囲外、関数の末尾を越えた実行など） |
-| `mcvm.lang.CommandException` | コマンドの実行に失敗した |
+| `mcvm.lang.InvalidCodeException` | 不正なバイトコード（未定義の opcode、変数・ホルダー・プール・アンカー・フィールド・メンバーの番号の範囲外、関数の末尾を越えた実行、反復要素が無い `src_next` / `src_pop` など） |
+| `mcvm.lang.CommandException` | コマンドの実行、または `src_with` / `src_withd` の[修飾の展開](minecraft.md#展開の失敗)に失敗した |
 | `mcvm.lang.NativeException` | ネイティブ関数から予期しない例外が出た |
 | `mcvm.lang.ClassInitializationException` | クラスの初期化関数が失敗した。フィールド 1 に原因の例外を持つ |
 
@@ -439,9 +440,10 @@ main.createNormalFun("safeDiv(I;I)I", varSize = 2).apply {
 }
 ```
 
-- `try $n` は、例外テーブルの `$n` 番のエントリーについて、8 種類のスタックの位置を記録します。範囲の前で実行してください。記録が無い状態でそのエントリーが例外を捕捉すると、不正コードになります。
+- `try $n` は、例外テーブルの `$n` 番のエントリーについて、8 種類のスタックの位置と、コマンドの文脈（source）の深さを記録します。範囲の前で実行してください。記録が無い状態でそのエントリーが例外を捕捉すると、不正コードになります。
 - 範囲を抜けるとき（ジャンプで抜ける場合を含む）は `tryend $n` で記録を捨てます。関数から戻るときは、その関数の記録は自動で捨てられます。
 - 例外を捕捉すると、スタックの位置を記録した時点まで戻し、例外オブジェクトを Object スタックに積んで、ジャンプ先へ移ります。
+- コマンドの文脈も、記録した深さまで取り除きます。反復要素だけでなく、`pushSource` で積んだ文脈も対象です。反復の中の `try` の使い方は [例外と文脈の巻き戻し](minecraft.md#例外と文脈の巻き戻し) を見てください。
 - 位置が重なるエントリーがある場合は、先に登録したエントリーが優先されます。内側の `try` から先に登録してください。
 - 例外テーブルはすべての例外を捕捉します。クラスで振り分けるには、ジャンプ先で `isinst` を使い、対象でなければ `throw` で投げ直します。
 - 戻すのはスタックの位置だけで、値は戻りません。`try` の時点より下の値を範囲の中で取り出してから捕捉すると、その枠は参照型なら null、Int / Long なら不定になります。範囲の中では、`try` の時点より下の値を取り出さないでください。上の例では、引数を `try` の前に変数へ移しています。
@@ -489,7 +491,7 @@ try {
 
 | 例外 | 投げられる場面 |
 |------|----------------|
-| `IllegalStateException` | フェーズに合わない操作（確定前の実行、確定後の登録、2 回目の `confirm()`、確定前にクラスを指定する形の `throwException`） |
+| `IllegalStateException` | フェーズに合わない操作（確定前の実行、確定後の登録、2 回目の `confirm()`、確定前にクラスを指定する形の `throwException`）。文脈が積まれていない、または一番上が反復要素のときの `popSource` |
 | `IllegalArgumentException` | `McvmConfig` の値が不正。`throwException` の拒否（MCrafty VM でない、別の VM のオブジェクト・クラス、組み込み例外の基底の子孫でないクラス、コンストラクターが無い。[例外を投げる](#例外を投げる) を参照） |
 | `McvmDefinitionException` | 登録・確定での定義の誤り（`error` で種類がわかる）。`IllegalArgumentException` の子 |
 | `McvmRuntimeException` | 実行中に捕捉されなかった例外、呼び出す関数が見つからないなど。実行中でないときの `throwException`（発生位置は不明） |

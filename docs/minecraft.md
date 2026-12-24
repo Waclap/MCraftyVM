@@ -25,15 +25,16 @@ try {
 | API | 内容 |
 |-----|------|
 | `vm.pushSource(source)` | 文脈を積みます |
-| `vm.popSource()` | 一番上の文脈を取り除いて返します。積まれていなければ `IllegalStateException` |
+| `vm.popSource()` | 一番上の文脈を取り除いて返します。積まれていないときと、一番上が[反復要素](#文脈を切り替えてくり返す)のときは `IllegalStateException` |
 | `vm.withSource(source) { ... }` | 文脈を積んで処理を実行し、例外で終わっても必ず取り除きます |
-| `vm.currentSource` | 一番上の文脈。積まれていなければ null |
-| `vm.sourceDepth` | 積まれている文脈の数 |
+| `vm.currentSource` | 一番上の文脈。積まれていなければ null。一番上が反復要素なら、その現在の文脈 |
+| `vm.sourceDepth` | 積まれている文脈の数。反復要素は、対象の件数によらず 1 つと数えます |
 
 - 最初に `pushSource` したときに、Minecraft のコマンドを実行する実行器と、サーバーの tick を返す `tickClock` が VM に設定されます（`tickClock` が未設定の場合だけ）。
 - `pushSource` と `popSource` は、`confirm()` の前でも後でも使えます。
 - 文脈はスタックなので、VM の関数から呼んだコマンドがさらに VM を呼ぶ（再入する）場合も、内側の文脈が使われ、終わると外側に戻ります。
 - VM からのコマンドの実行の入れ子は 32 段まで（`McvmSourceStack.MAX_COMMAND_NESTING`）です。超えると、そのコマンドは実行されず、`mcvm.lang.CommandException`（`command nesting too deep (32): <コマンド>`）を投げます。この例外もバイトコードの例外テーブルで捕捉できます。
+- VM の実行中に例外が起きると、積まれた文脈は自動で元の深さに戻ります（[例外と文脈の巻き戻し](#例外と文脈の巻き戻し)）。
 - サーバースレッドから呼んでください。
 
 ### 文脈を積むときの例
@@ -87,6 +88,204 @@ val result = vm.run("time query daytime")
 
 `vm.run` は失敗すると `McvmRuntimeException` を投げます。命令の数には数えません。
 
+## 文脈を切り替えてくり返す
+
+`src_*` の命令を使うと、`as("@a"):` や `at("@s"):` のように、コマンドの文脈（source）を切り替えて本体をくり返すブロックを、同じ関数の中のループとしてコンパイルできます。本体を別の関数に分けないので、本体から外側の変数や `break` / `return` を普通に使えます。
+
+| 命令 | 動作 |
+|------|------|
+| `src_with` | String スタックから取り出した修飾を展開し、反復要素を積む |
+| `src_withd $0` | 文字列プールの `$0` 番の修飾を展開し、反復要素を積む |
+| `src_next $0` | 次の文脈へ切り替える。無ければ反復要素を取り除き、アンカー `$0` へ分岐する |
+| `src_pop` | 反復要素を取り除く（途中で抜けるとき用） |
+
+- **修飾**は、`execute` に続けて書く部分の文字列です（例: `as @a at @s`）。先頭の `execute` と、`run` 以降は書きません。先頭の `/` も付けられません。
+- **展開**は、いまの文脈から修飾を左から順に適用して、文脈の一覧を作ることです。一覧の内容と順序は、同じ修飾を付けた `execute` が `run` 以降を実行するときと同じです。
+- **反復要素**は、展開した一覧と、いまの位置を持つ要素です。`pushSource` で積んだ文脈と同じスタックに 1 つだけ積まれます。
+- `if` / `unless` も使えます（`if function` / `unless function` を除く）。条件が成り立たなければ 0 件になり、本体は 1 回も実行されません。
+
+### as のブロック
+
+```kotlin
+// as("@a"): run("say hello")
+main.createNormalFun("greetAll()").apply {
+    val loop = createAnchor()
+    val end = createAnchor()
+
+    append(I.SRC_WITHD); appendIndex(addStringPool("as @a"))
+    placeAnchor(loop)
+    append(I.SRC_NEXT); appendIndex(end)   // 次の対象へ。無ければ反復要素を取り除いて end へ
+    append(I.RUND); appendIndex(addStringPool("say hello"))
+    append(I.JMP); appendIndex(loop)
+    placeAnchor(end)
+    append(I.RET)
+}
+```
+
+`at` のブロックは、修飾を `at @s` などに変えるだけで、形は同じです。
+
+### break
+
+途中で抜けるときは、`src_pop` で反復要素を取り除いてからジャンプします。`continue` は、そのまま `src_next` へジャンプします。
+
+```kotlin
+// greetSome(I): 最初の limit 人だけに実行する
+// as("@a"): if (count >= limit) break; run("say hello"); count++
+main.createNormalFun("greetSome(I)", varSize = 2).apply {
+    val loop = createAnchor()
+    val body = createAnchor()
+    val end = createAnchor()
+
+    append(I.STORE); appendIndex(0)        // Var[0] = limit
+    append(I.PUSH_1, 0)
+    append(I.STORE); appendIndex(1)        // Var[1] = count = 0
+
+    append(I.SRC_WITHD); appendIndex(addStringPool("as @a"))
+    placeAnchor(loop)
+    append(I.SRC_NEXT); appendIndex(end)
+    append(I.LOAD); appendIndex(1)
+    append(I.LOAD); appendIndex(0)
+    append(I.JLT, 0); appendIndex(body)    // count < limit なら続ける
+    append(I.SRC_POP)                      // break: 反復要素を取り除いてから
+    append(I.JMP); appendIndex(end)        //        ループの外へ
+    placeAnchor(body)
+    append(I.RUND); appendIndex(addStringPool("say hello"))
+    append(I.INC, 0); appendIndex(1)       // count++
+    append(I.JMP); appendIndex(loop)
+    placeAnchor(end)
+    append(I.RET)
+}
+```
+
+### 入れ子と return
+
+ブロックの中のブロックは、そのまま入れ子のループにします。内側の修飾は、外側のいまの文脈から展開されます。内側の反復が終わると、外側の文脈に戻ります。
+
+ブロックの中から `return` するときは、抜けるブロックの数だけ `src_pop` を実行してから `ret` します。
+
+```kotlin
+// markCows(I)I: プレイヤーの近くの牛に、合計で limit 頭までタグを付け、付けた数を返す
+// as("@a"):
+//   at("@s"):
+//     as("@e[type=minecraft:cow,tag=!marked,distance=..5]"):
+//       if (count >= limit) return count
+//       run("tag @s add marked"); count++
+// return count
+main.createNormalFun("markCows(I)I", varSize = 2).apply {
+    val players = createAnchor()
+    val positions = createAnchor()
+    val cows = createAnchor()
+    val body = createAnchor()
+    val end = createAnchor()
+
+    append(I.STORE); appendIndex(0)        // Var[0] = limit
+    append(I.PUSH_1, 0)
+    append(I.STORE); appendIndex(1)        // Var[1] = count = 0
+
+    append(I.SRC_WITHD); appendIndex(addStringPool("as @a"))
+    placeAnchor(players)
+    append(I.SRC_NEXT); appendIndex(end)
+
+    append(I.SRC_WITHD); appendIndex(addStringPool("at @s"))
+    placeAnchor(positions)
+    append(I.SRC_NEXT); appendIndex(players)   // at が終わったら、次のプレイヤーへ
+
+    append(I.SRC_WITHD); appendIndex(addStringPool("as @e[type=minecraft:cow,tag=!marked,distance=..5]"))
+    placeAnchor(cows)
+    append(I.SRC_NEXT); appendIndex(positions) // 牛が終わったら、at の次へ
+
+    append(I.LOAD); appendIndex(1)
+    append(I.LOAD); appendIndex(0)
+    append(I.JLT, 0); appendIndex(body)
+    append(I.SRC_POP, I.SRC_POP, I.SRC_POP)    // return: 3 つのブロックを抜ける
+    append(I.LOAD); appendIndex(1)
+    append(I.RET)
+
+    placeAnchor(body)
+    append(I.RUND); appendIndex(addStringPool("tag @s add marked"))
+    append(I.INC, 0); appendIndex(1)
+    append(I.JMP); appendIndex(cows)
+
+    placeAnchor(end)
+    append(I.LOAD); appendIndex(1)
+    append(I.RET)
+}
+```
+
+戻り値の式がコマンドを実行するときは、`src_pop` より前に計算してください。`src_pop` の後は、外側の文脈で実行されます。
+
+### 使うときの注意
+
+- **抜けるときは `src_pop` が必要です。** `ret` で VM の関数へ戻るときは、反復要素は自動では取り除かれません。残したまま戻ると、呼び出し元の以後のコマンドが、残った反復の文脈で実行されます。Kotlin からの呼び出しが正常に終わるときには、残った反復要素だけが取り除かれます（`pushSource` で積んだ文脈は残ります）。
+- **対象の一覧は、展開したときに決まります。** 本体の実行中に対象が増えても加わりません。まだ順番が来ていないエンティティが取り除かれても一覧からは消えず、その分の本体も実行されます。
+- **1 回で展開する場合と、入れ子にする場合では、結果が変わることがあります。** `as @a at @s` を 1 回で展開すると、全員の位置が本体の前に決まります。`as @a` の中に `at @s` を入れ子にすると、位置は、その対象の順番が来たときに決まります。本体が後の対象を動かす場合などに違いが出ます。1 つの `execute` コマンドと同じ動きになるのは、1 回で展開する場合です。
+- **`src_with` の修飾に、外部の値をそのまま埋め込まないでください。** プレイヤーの入力などをつなげると、余分な修飾を差し込まれるおそれがあります。たとえば `"as " + name` の `name` が `@a summon minecraft:tnt` なら、展開しただけで TNT が出ます。`run` は拒否されますが、`summon` のような修飾は通ります。埋め込む前に、名前に使える文字だけかどうかなどを確かめてください。
+- **展開だけで起きた変化は、失敗しても元に戻りません。** `summon` は展開のときに実行されます。その後の修飾や本体が失敗しても、出したエンティティは残ります。
+- 内側の呼び出しからは、外側の反復を変えられません。反復の途中のコマンドやネイティブ関数から同じ VM を呼び出した場合、その中の `src_next` / `src_pop` の対象は、その呼び出しの間に積まれた反復要素だけです。
+- 反復の途中のネイティブ関数では、`vm.currentSource` で現在の対象の文脈を取れます。`vm.withSource` も使え、終わると反復の文脈に戻ります。反復要素を `vm.popSource()` で取り除くことはできません。
+- 1 回の展開は、件数によらず 1 命令として数えます。
+
+### 展開の失敗
+
+展開に失敗すると、反復要素を積まずに `mcvm.lang.CommandException` を投げます。バイトコードの例外テーブルで捕捉できます。失敗がチャットなどに自動で表示されることはありません。
+
+| 失敗する場合 | メッセージに入る原因 |
+|--------------|----------------------|
+| 構文の誤り（`positioned 1 2` のように、引数の途中で終わる場合を含む）、権限の不足 | Minecraft のエラーメッセージ |
+| 修飾が空、または空白だけ | `empty source modifiers` |
+| 修飾が途中で終わっている（`as @a at` など）、または末尾に空白がある（`as @a` の後に空白） | `incomplete source modifiers` |
+| `run` を含む | `source modifiers must not contain 'run'` |
+| `store`・`if function`・`unless function` など、対応していない修飾を含む | `unsupported source modifier` |
+| 修飾の適用に失敗した | Minecraft のエラーメッセージ |
+| 展開の途中か結果の件数が、ゲームルール `max_command_forks` の値に達した | `too many command sources (limit: <上限>)` |
+| 文脈が積まれていない | `no command source` |
+| 実行器が設定されていない | `no command executor` |
+| 実行器が展開に対応していない（[独自の実行器](#独自の実行器)） | `command executor does not support source modifiers` |
+
+- `run`・途中で終わる修飾・対応していない修飾は、展開の前に調べます。これらで拒否したときは、どの修飾も実行されません。
+- `execute` では、対象が分かれた後の個別の失敗は飛ばして残りを続けます。`src_with` / `src_withd` では、1 つの対象で修飾の適用が失敗すると、展開全体が失敗します。
+- 件数の上限は `execute` と同じ判定で、上限とちょうど同じ件数でも失敗します。入れ子にした場合は、展開ごとに判定します。
+
+### 例外と文脈の巻き戻し
+
+例外が起きると、型別スタックと同じように、積まれた文脈も元の深さに戻ります。
+
+- 例外テーブルで捕捉したときは、対応する `try` を実行した時点の深さまで取り除いてから、ジャンプ先へ移ります。
+- 捕捉されずに Kotlin へ届くときと、命令数の上限で打ち切られたときは、`invokeStatic` などを呼んだ時点の深さまで取り除きます。
+- 取り除くのは、反復要素だけではありません。**その間にネイティブ関数が `pushSource` で積んだままにした文脈も取り除かれます。** 呼び出しや `try` の前に積んだ文脈は残ります。
+- 深さが `try` の時点より浅くなっていた場合、取り除いた文脈は元に戻りません。`try` の範囲の中で `try` より前の反復要素を取り除くときは、先に `tryend` を実行してください。
+
+本体の中に `try` を置くと、例外を捕捉した後も反復を続けられます。反復要素は `try` より前に積まれているので、位置を保ったまま残ります。
+
+```kotlin
+// as("@a"): try { risky() } catch { }
+main.createNormalFun("tryAll()").apply {
+    val loop = createAnchor()
+    val end = createAnchor()
+    val tryStart = createAnchor()
+    val tryEnd = createAnchor()
+    val handler = createAnchor()
+    val entry = addExceptionHandler(tryStart, tryEnd, handler)
+
+    append(I.SRC_WITHD); appendIndex(addStringPool("as @a"))
+    placeAnchor(loop)
+    append(I.SRC_NEXT); appendIndex(end)
+    append(I.TRY); appendIndex(entry)
+    placeAnchor(tryStart)
+    append(I.FUN); appendIndex(addClassPool("^example.Main")); appendIndex(addSignaturePool("risky()"))
+    append(I.TRYEND); appendIndex(entry)
+    placeAnchor(tryEnd)
+    append(I.JMP); appendIndex(loop)
+    placeAnchor(handler)                   // 反復要素は残っている
+    append(I.DROP_O)
+    append(I.JMP); appendIndex(loop)       // 次の対象へ進む
+    placeAnchor(end)
+    append(I.RET)
+}
+```
+
+反対に、`src_with` より前の `try` で捕捉したときは、反復要素はもう取り除かれています。ジャンプ先で `src_pop` を実行しないでください。
+
 ## 固定のコマンドの解析結果の再利用
 
 `rund`・`evald`・`runall` のように、コマンドの文字列がバイトコードに固定されている命令では、コマンドの解析結果を保持して、次からは解析を省きます。
@@ -95,15 +294,17 @@ val result = vm.run("time query daytime")
 - 保持している解析結果は、`/reload` とサーバーの停止で破棄されます。件数には上限があり、超えると長く使われていないものから捨てます。
 - `/reload` で破棄するのは、この解析結果だけです。クラスの初期化の状態とメンバーの値は残ります（[基本の考え方](concepts.md#クラスの初期化関数)）。
 - `run`・`eval`・`vm.run` は、毎回解析します。
+- `src_withd` の修飾の解析結果も、同じ規則で保持します。保持する場所はコマンドとは別なので、互いの結果を追い出しません。再利用するのは解析の結果だけで、対象の選択と修飾の適用は、そのときの文脈とワールドで毎回行います。
+- `src_with` は、毎回解析し、解析結果を保持しません。変わらない修飾には `src_withd` を使ってください。
 
 次の場合は、毎回解析するときと動きが変わることがあります。いずれも、データパックの関数の中で同じコマンドを使ったときと同じ動きです。
 
-1. 他の mod のコマンドの引数が、解析するときに権限以外の文脈の情報を読む場合
+1. 他の mod のコマンドや修飾の引数が、解析するときに権限以外の文脈の情報を読む場合
 2. 同じ文字列が 2 通りに解釈でき、権限以外の条件で解釈が分かれる場合
 3. 解析結果のオブジェクトを、実行中に書き換えるコマンド
 4. コマンドツリーを置き換えずに、コマンドを登録し直す mod
 
-動きが変わって困る場合は、`run` / `eval` で実行してください。
+動きが変わって困る場合は、`run` / `eval`（修飾なら `src_with`）で実行してください。
 
 ## 独自の実行器
 
@@ -117,3 +318,7 @@ vm.commandExecutor = McvmCommandExecutor { command ->
 ```
 
 失敗は `McvmCommandException` で知らせます。独自の実行器を設定した VM に `pushSource` すると、`IllegalStateException` を投げます。
+
+独自の実行器は、修飾の展開に対応していません。`src_with` / `src_withd` は `mcvm.lang.CommandException`（`command executor does not support source modifiers: <修飾>`）になります。
+
+`pushSource` が設定した実行器を `vm.commandExecutor` から取り出しておき、別の実行器に替えた後で元に戻した場合も、展開には対応しなくなります。コマンドの実行は続けられますが、`src_with` / `src_withd` は失敗し、[例外時の文脈の巻き戻し](#例外と文脈の巻き戻し)も行われません。もう一度対応させるには、`vm.commandExecutor` を null にしてから `pushSource` してください。それまでに積んでいた文脈は引き継がれません。

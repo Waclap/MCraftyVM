@@ -20,7 +20,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
 private typealias Sample = BytecodeTestKit.() -> Unit
 
 /**
- * 全 242 opcode の網羅テスト（要件 19.1, 20.3）。
+ * 全 246 opcode の網羅テスト（要件 19.1, 20.3）。
  *
  * opcode → 最小のサンプルプログラムと期待結果の表（[samples]）を全件実行し、表が定義済みの opcode
  * （[McvmInstructionSet] の定義と [McvmPrimitiveInstructions] の定数）をすべて含むことを検査する。
@@ -32,10 +32,10 @@ class OpcodeCoverageTest {
     // ---- 網羅の検査（要件 19.1, 20.3） ----
 
     @Test
-    fun `defined opcodes are exactly the 242 constants of the primitive instructions`() {
-        assertEquals(242, definedOpcodes.size)
+    fun `defined opcodes are exactly the 246 constants of the primitive instructions`() {
+        assertEquals(246, definedOpcodes.size)
         assertEquals(definedOpcodes.size, I.COUNT)
-        assertEquals((0x00..0xF1).toList(), definedOpcodes)
+        assertEquals((0x00..0xF5).toList(), definedOpcodes)
         assertEquals(definedOpcodes, declaredOpcodes)
     }
 
@@ -43,7 +43,7 @@ class OpcodeCoverageTest {
     fun `the sample table covers every defined opcode and nothing else`() {
         assertEquals(emptyList(), missingOpcodes(samples.keys), "見本の無い opcode")
         assertEquals(emptyList(), samples.keys.filterNot(McvmInstructionSet::isDefined), "未定義の opcode の見本")
-        assertEquals(242, samples.size)
+        assertEquals(246, samples.size)
     }
 
     @Test
@@ -128,7 +128,7 @@ class OpcodeCoverageTest {
         fun missingOpcodes(covered: Set<Int>): List<String> =
             (definedOpcodes + declaredOpcodes).distinct().sorted().filterNot(covered::contains).map(McvmInstructionSet::nameOf)
 
-        /** opcode → 最小のサンプルプログラムと期待結果（全 242 個）。 */
+        /** opcode → 最小のサンプルプログラムと期待結果（全 246 個）。 */
         val samples: Map<Int, Sample> = SampleTable().apply {
             constantsAndHolders()
             conversions()
@@ -140,6 +140,7 @@ class OpcodeCoverageTest {
             objectsAndCalls()
             strings()
             commandsAndExceptions()
+            sources()
         }.entries
     }
 }
@@ -656,6 +657,55 @@ private fun SampleTable.strings() {
         popStrings() shouldBe listOf<String?>("Hi")
     }
     ints(I.TCMP, -1) { constText("a"); constText("b") }
+}
+
+/** source の反復（vm-source-instructions 要件 1.1, 1.2, 3.1, 3.2, 4.1）。 */
+private fun SampleTable.sources() {
+    this[I.SRC_WITH] = {
+        val sources = installSources()
+        exec { constText("as @a"); append(I.SRC_WITH, I.SRC_POP) }
+        ("expand(as @a, fixed=false)" in sources.calls) shouldBe true
+    }
+    this[I.SRC_WITHD] = {
+        val sources = installSources()
+        exec {
+            addStringPool("x")
+            op(I.SRC_WITHD, addStringPool("as @a"))
+            append(I.SRC_POP)
+        }
+        ("expand(as @a, fixed=true)" in sources.calls) shouldBe true
+    }
+    // 次があれば続行し、無ければアンカーへ移る
+    this[I.SRC_NEXT] = {
+        val sources = installSources()
+        exec {
+            val end = createAnchor()
+            op(I.SRC_WITHD, addStringPool("as @a"))
+            op(I.SRC_NEXT, end)
+            constInt(1)
+            op(I.SRC_NEXT, end)
+            constInt(2) // 到達しない
+            placeAnchor(end)
+        }
+        popInts() shouldBe listOf(1)
+        sources.depth shouldBe 1
+    }
+    this[I.SRC_POP] = {
+        val sources = installSources()
+        exec {
+            op(I.SRC_WITHD, addStringPool("as @a"))
+            append(I.SRC_POP)
+        }
+        ("popIteration" in sources.calls) shouldBe true
+        sources.currentSource shouldBe "server"
+    }
+}
+
+/** `as @a` を 1 つの source に展開できる source スタックを設置し、起点の source を 1 つ積む。 */
+private fun BytecodeTestKit.installSources(): FakeVmSourceStack = FakeVmSourceStack().also {
+    it.push("server")
+    it.expansions["as @a"] = listOf("alice")
+    vm.installCommandExecutor(RecordingCommandExecutor(), { _, _ -> 0 }, it)
 }
 
 /** コマンド・例外・try（要件 13.3–13.7, 14.1, 14.4, 14.5, 14.13）。 */

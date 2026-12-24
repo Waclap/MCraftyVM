@@ -25,7 +25,7 @@ import net.waclap.mcvm.model.NativeFunction
  * 作成時に、登録段階のまま利用者のクラスより先に組み込み例外クラスを登録する（要件 18.10）。
  * 利用者はクラス・関数を登録してから `confirm()` で組み込み例外クラスとまとめて確定し、その後に関数を呼び出す。
  *
- * 状態はすべて直接フィールドとして作成時に用意する。try の記録は vm-memory が持つため、ここには記録の領域を置かない。
+ * 状態はすべて直接フィールドとして作成時に用意する。try の記録は vm-memory が持つため、ここには source スタックの深さだけを置く。
  *
  * @param config VM メモリの設定。省略時は既定値（要件 18.1）。
  */
@@ -71,6 +71,7 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
         set(value) {
             field = value
             commandFromVm = null
+            sourceStack = null
         }
 
     /**
@@ -84,14 +85,57 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
         private set
 
     /**
+     * VM の命令と例外処理から source スタックを操作する経路（モジュール内部用。要件 6.7, 6.8）。
+     * null なら、設定されている実行器は修飾の展開に対応していない。[commandExecutor] を設定し直すと null に戻る。
+     *
+     * 深さは source スタックごとの値なので、別の source スタックで測った深さを使わないよう、設定のたびに
+     * [sourceBase] と有効な記録の深さ（[trySourceDepths]）を、設定した時点の深さ（null なら 0）にする。
+     * 実行中に置き換えても、新しい source スタックに前からあった要素は、巻き戻しでも `src_next` / `src_pop` でも変わらない。
+     */
+    internal var sourceStack: VmSourceStack? = null
+        private set(value) {
+            field = value
+            sourceBase = value?.depth ?: 0
+            trySourceDepths.fill(sourceBase)
+        }
+
+    /**
+     * 今の活性化の入口での [sourceStack] の深さ（要件 6.6）。`src_next` / `src_pop` は、これより上の反復要素だけを対象にする。
+     * 活性化の途中で [sourceStack] が設定し直されたら、その時点の深さになる。
+     */
+    internal var sourceBase: Int = 0
+        private set
+
+    /**
+     * `try` を実行した時点の [sourceStack] の深さ（要件 5.1）。添字は `StackMark.id`。
+     *
+     * `try` で確保しないよう、記録数の上限の長さで作成時に用意する（要件 5.7）。
+     */
+    internal val trySourceDepths: IntArray = IntArray(config.maxStackMarks)
+
+    /**
      * [executor] を実行器に設定し、VM の命令からはそれと同じ規則で動く [route] を使うようにする。
+     * 修飾の展開には対応しない（[sourceStack] は null になる）。
+     *
+     * source スタックの経路を省略できる形を既定値ではなく多重定義にしているのは、[route] を末尾のラムダで渡せるようにするため。
      *
      * @param executor 設定する実行器。
      * @param route VM の命令から呼ぶ経路。[executor] の `execute` と同じ結果・同じメッセージの例外を返すこと。
      */
-    internal fun installCommandExecutor(executor: McvmCommandExecutor, route: VmCommandRoute) {
+    internal fun installCommandExecutor(executor: McvmCommandExecutor, route: VmCommandRoute) =
+        installCommandExecutor(executor, route, sources = null)
+
+    /**
+     * [executor] と [route] に加えて、[executor] の source スタックを操作する経路 [sources] を設定する（要件 6.7）。
+     *
+     * @param executor 設定する実行器。
+     * @param route VM の命令から呼ぶ経路。[executor] の `execute` と同じ結果・同じメッセージの例外を返すこと。
+     * @param sources [executor] の source スタックを操作する経路。修飾の展開に対応しないなら null。
+     */
+    internal fun installCommandExecutor(executor: McvmCommandExecutor, route: VmCommandRoute, sources: VmSourceStack?) {
         commandExecutor = executor
         commandFromVm = route
+        sourceStack = sources
     }
 
     /** tick の取得手段（要件 16.5）。初期値 null。確定後も変更できる（要件 18.11）。 */
@@ -294,7 +338,10 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
      *    （既に低ければそのまま）、例外オブジェクトを [McvmRuntimeException] にして投げる（要件 17.1, 17.3）。
      *    打ち切りと [Error] は変換せずに投げ直す（要件 16.3）。後始末の後も VM は次の呼び出しを受け付ける（要件 17.5）。
      *
-     * 正常に戻った場合はスタックに手を触れず、引数の消費と戻り値は呼び出し先に任せる。
+     * 正常に戻った場合は型別スタックに手を触れず、引数の消費と戻り値は呼び出し先に任せる。
+     *
+     * source スタックは、例外と打ち切りでは入口の深さまで戻し、正常に戻るときは残った反復要素だけを取り除く
+     * （vm-source-instructions 要件 4.4, 5.4）。実行している間は [sourceBase] を入口の深さにして、外側の反復を守る（同 要件 6.6）。
      *
      * @throws McvmRuntimeException 例外がどのフレームでも捕捉されなかったとき。
      * @param runsInitializer [ensureInitialized] がクラス初期化子を実行するときだけ true。
@@ -319,6 +366,10 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
         val baseStringArray = stackDepth(StackType.STRING_ARRAY) - signature.argCount(StackType.STRING_ARRAY)
         val baseObjectArray = stackDepth(StackType.OBJECT_ARRAY) - signature.argCount(StackType.OBJECT_ARRAY)
         val baseFrameDepth = frameDepth
+        val entrySources = sourceStack
+        val entrySourceDepth = entrySources?.depth ?: 0
+        val outerSourceBase = sourceBase
+        sourceBase = entrySourceDepth
         activationDepth++
         try {
             if (!runsInitializer) {
@@ -342,6 +393,8 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
             dropTo(StackType.LONG_ARRAY, baseLongArray)
             dropTo(StackType.STRING_ARRAY, baseStringArray)
             dropTo(StackType.OBJECT_ARRAY, baseObjectArray)
+            entrySources?.rewind(entrySourceDepth)
+            replacedSources(entrySources)?.rewind(sourceBase)
             throw when (e) {
                 is McvmInstructionLimitException, is Error -> e
                 is VmThrow -> toRuntimeException(e.exception)
@@ -349,8 +402,17 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
             }
         } finally {
             activationDepth--
+            // 例外の場合は巻き戻し済みなので、取り除く反復要素は残っていない
+            entrySources?.dropIterations(entrySourceDepth)
+            replacedSources(entrySources)?.dropIterations(sourceBase)
+            // 置き換えられていれば、外側の深さは前の source スタックのものなので戻さない
+            if (sourceStack === entrySources) sourceBase = outerSourceBase
         }
     }
+
+    /** 活性化の入口の source スタック [entrySources] が途中で置き換えられていれば、現在のもの。そうでなければ null。 */
+    private fun replacedSources(entrySources: VmSourceStack?): VmSourceStack? =
+        sourceStack.takeIf { it !== entrySources }
 
     /**
      * tick 取得手段が無ければ毎回、あれば tick が変わったときだけ命令数を 0 に戻す（要件 16.5）。

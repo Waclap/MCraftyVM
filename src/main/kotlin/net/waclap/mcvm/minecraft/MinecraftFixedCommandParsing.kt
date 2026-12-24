@@ -60,6 +60,6 @@ internal object MinecraftFixedCommandParsing :
         MinecraftCommandRunner.parse(source, command)
 
     /** この文脈でたどったノードがすべて [source] で使用を許されているか。 */
-    private infix fun CommandContext<CommandSourceStack>.allowsUseBy(source: CommandSourceStack): Boolean =
+    internal infix fun CommandContext<CommandSourceStack>.allowsUseBy(source: CommandSourceStack): Boolean =
         nodes.all { parsedNode -> parsedNode.node.canUse(source) }
 }

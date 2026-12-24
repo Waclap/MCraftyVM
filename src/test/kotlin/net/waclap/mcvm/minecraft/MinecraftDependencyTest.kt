@@ -20,6 +20,8 @@ class MinecraftDependencyTest {
     /** 連携層のうち Minecraft・Fabric を import してはならないファイル（design.md の Allowed Dependencies）。 */
     private val minecraftFreeFiles = listOf(
         "McvmSourceStack.kt",
+        "SourceIteration.kt",
+        "SourceModifiers.kt", // Brigadier は参照してよい
         "McvmSourceRunner.kt",
         "CommandOutcome.kt",
         "MinecraftTickClock.kt",
