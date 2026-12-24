@@ -10,6 +10,7 @@ import net.waclap.mcvm.model.McvmFunction
 import net.waclap.mcvm.model.McvmModelException
 import net.waclap.mcvm.model.ModelFault
 import net.waclap.mcvm.model.NativeFunction
+import net.waclap.mcvm.model.reportedTypeName
 
 /**
  * [t] を design の変換表に従って例外オブジェクトにする（要件 15.3, 15.4, 15.5, 17.4, 18.12）。
@@ -153,7 +154,7 @@ internal fun Mcvm.translateCommandFailure(e: Throwable, command: String, caller:
     if ((e is McvmRuntimeException && isOwn(e)) || (e is NativeThrow && e.vm === this)) {
         return VmThrow(toVmException(e, caller, callerPc))
     }
-    val detail = if (e is McvmCommandException) e.message else "${e.javaClass.name}: ${e.message}"
+    val detail = if (e is McvmCommandException) e.message else "${e.reportedTypeName}: ${e.message}"
     return VmThrow(newException(BuiltinExceptionKind.COMMAND, "command failed: $command: $detail", caller, callerPc))
 }
 
@@ -211,5 +212,5 @@ private fun Throwable.describeFor(kind: BuiltinExceptionKind): String = when (th
     }
     is McvmRuntimeException -> "nested call failed: $message"
     is NativeThrow -> "native function failed: exception thrown by another VM"
-    else -> "native function failed: ${javaClass.name}: $message"
+    else -> "native function failed: $reportedTypeName: $message"
 }

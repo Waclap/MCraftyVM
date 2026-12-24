@@ -15,6 +15,7 @@ import net.waclap.mcvm.model.McvmFunction
 import net.waclap.mcvm.model.McvmInstance
 import net.waclap.mcvm.model.McvmModel
 import net.waclap.mcvm.model.McvmModelException
+import net.waclap.mcvm.model.McvmPhaseException
 import net.waclap.mcvm.model.MethodSignature
 import net.waclap.mcvm.model.NativeFunction
 
@@ -259,7 +260,7 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
      * 確定後の正常な経路で操作名の文字列を作らないよう、インライン化し、[operation] は失敗時にだけ評価する。
      */
     private inline fun checkConfirmed(operation: () -> String) {
-        check(isConfirmed) { "MCrafty VM is not confirmed yet: ${operation()}" }
+        if (!isConfirmed) throw McvmPhaseException("MCrafty VM is not confirmed yet: ${operation()}")
     }
 
     /** [text] を解析する。不正なら定義エラーを原因とする [McvmRuntimeException]（`exception` は null。要件 17.6）。 */

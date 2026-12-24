@@ -15,6 +15,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import net.waclap.mcvm.model.FrameImage
 import net.waclap.mcvm.model.McvmModel
+import net.waclap.mcvm.model.McvmPhaseException
 import net.waclap.mcvm.model.NativeFunction
 import net.waclap.mcvm.model.NativeProcess
 
@@ -163,5 +164,20 @@ class BinaryReaderTest {
 
         assertEquals(BinaryFormatError.BAD_MAGIC, error.error)
         assertFalse(input.closed)
+    }
+
+    @Test
+    fun `reading into a confirmed VM is a phase violation with the same message in both versions`() {
+        val vm = BinaryTestModel()
+        vm.confirm()
+        val reads = listOf<() -> Unit>(
+            { McvmBinaryReader.read(vm, sampleBytes(), natives) },
+            { McvmBinaryReader.read(vm, ByteArrayInputStream(sampleBytes()), natives) },
+        )
+        for (read in reads) {
+            val error = assertFailsWith<IllegalStateException> { read() }
+            assertIs<McvmPhaseException>(error)
+            assertEquals("VM is already confirmed: read into an unconfirmed VM", error.message)
+        }
     }
 }

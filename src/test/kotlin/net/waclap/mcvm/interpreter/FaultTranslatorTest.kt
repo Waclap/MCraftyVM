@@ -6,6 +6,7 @@ package net.waclap.mcvm.interpreter
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
@@ -18,6 +19,7 @@ import net.waclap.mcvm.memory.StackType
 import net.waclap.mcvm.model.DefinitionError
 import net.waclap.mcvm.model.McvmDefinitionException
 import net.waclap.mcvm.model.McvmModelException
+import net.waclap.mcvm.model.McvmPhaseException
 import net.waclap.mcvm.model.ModelFault
 import net.waclap.mcvm.model.NativeFunction
 import net.waclap.mcvm.model.mcvmClass
@@ -350,5 +352,35 @@ class FaultTranslatorTest {
         assertEquals(BuiltinExceptionKind.COMMAND, kindOf(thrown.exception))
         assertEquals(before, vm.classes.toList())
         assertNull(vm.findClass("late.Class"))
+    }
+
+    // ---- フェーズに合わない操作（公開する型名は IllegalStateException のまま） ----
+
+    @Test
+    fun `entries before confirm are phase violations with the same message`() {
+        val entries = listOf<Pair<String, () -> Unit>>(
+            "MCrafty VM is not confirmed yet: invokeMethod(fun(I))" to { vm.invokeMethod(vm.signature("fun(I)")) },
+            "MCrafty VM is not confirmed yet: run(say hi)" to { vm.run("say hi") },
+        )
+        for ((message, entry) in entries) {
+            val error = assertFailsWith<IllegalStateException>(message) { entry() }
+            assertIs<McvmPhaseException>(error)
+            assertEquals(message, error.message)
+        }
+    }
+
+    @Test
+    fun `phase violations keep the public type name in translated messages`() {
+        val violation = "java.lang.IllegalStateException: MCrafty VM is already confirmed: createClass(late.Class) is not allowed"
+        val register = target.createNativeFun("register()")
+        register.setProcess { it.createClass("late.Class") }
+        vm.confirm()
+
+        val native = assertFailsWith<VmThrow> { vm.callNativeTranslated(register) }
+        assertEquals("native function failed: $violation", vm.builtins.messageOf(native.exception))
+
+        vm.commandExecutor = McvmCommandExecutor { vm.createClass("late.Class"); 0 }
+        val command = assertFailsWith<VmThrow> { vm.executeCommandTranslated("c") }
+        assertEquals("command failed: c: $violation", vm.builtins.messageOf(command.exception))
     }
 }

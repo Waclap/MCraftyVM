@@ -4,6 +4,7 @@
 package net.waclap.mcvm.interpreter
 
 import net.waclap.mcvm.model.FrameImage
+import net.waclap.mcvm.model.McvmPhaseException
 import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
 
 /**
@@ -56,7 +57,7 @@ internal fun Mcvm.execCommand(op: Int, index: Int, function: FrameImage, instrSt
  * @throws VmThrow 実行器が無いとき、または実行が失敗したとき。
  */
 internal fun Mcvm.runCommandFromKotlin(command: String): Int {
-    check(isConfirmed) { "MCrafty VM is not confirmed yet: run($command)" }
+    if (!isConfirmed) throw McvmPhaseException("MCrafty VM is not confirmed yet: run($command)")
     return executeCommandTranslated(command)
 }
 

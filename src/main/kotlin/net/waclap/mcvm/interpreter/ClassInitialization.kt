@@ -9,6 +9,7 @@ import net.waclap.mcvm.model.McvmClass
 import net.waclap.mcvm.model.McvmFunction
 import net.waclap.mcvm.model.McvmInstance
 import net.waclap.mcvm.model.getObject
+import net.waclap.mcvm.model.reportedTypeName
 import net.waclap.mcvm.model.set
 
 /**
@@ -103,7 +104,7 @@ private fun Mcvm.describe(cause: McvmObject?, e: Throwable): String {
 /** 例外 [this] の `"<型名>: <メッセージ>"`。打ち切りは上限による打ち切りであることを示す。 */
 private fun Throwable.describe(): String = when (this) {
     is McvmInstructionLimitException -> "aborted by instruction limit: $message"
-    else -> "${javaClass.name}: $message"
+    else -> "$reportedTypeName: $message"
 }
 
 /** クラス初期化失敗の組み込み例外の原因のフィールド番号（要件 15.1）。 */
