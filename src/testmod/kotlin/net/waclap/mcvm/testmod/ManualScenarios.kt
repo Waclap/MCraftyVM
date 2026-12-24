@@ -39,7 +39,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  * ゲーム内手動確認のシナリオ M1〜M11, M14（要件 7.3）と、固定コマンドの解析結果の保持の確認 `cache`
  * （vm-command-parse-cache の要件 7.4）、ネイティブ関数からの例外の送出の確認 `throw` / `throwcmd` / `throwcontext`
  * （vm-native-throw）、修飾の展開と `execute` の一致の確認 `src` / `srcfail`、入れ子の反復と巻き戻しの確認 `srcunwind`、
- * 修飾の解析結果の再利用の確認 `srccache`（vm-source-instructions）。
+ * 修飾の解析結果の再利用の確認 `srccache`（vm-source-instructions）、保護版のコマンド命令の確認 `safe`。
  *
  * シナリオごとに VM を作り、vm-class-model のビルダー API でバイトコードを登録して `vm.confirm()` で確定してから、
  * 本体の公開 API（`pushSource` / `popSource` / `withSource` / `sourceDepth` / `vm.run` / `invokeStatic`）だけで実行して、
@@ -70,6 +70,7 @@ object ManualScenarios {
         "srcfail" to ::sourceFailures,
         "srcunwind" to ::sourceUnwind,
         "srccache" to ::sourceCache,
+        "safe" to ::safe,
     )
 
     /** 登録されているシナリオ名（登録順）。 */
@@ -433,7 +434,7 @@ object ManualScenarios {
      * 本文が [RECURSION_MARKER] なら、M14 の実行中であれば同じ VM を再び呼び出し、放送は止める（チャット欄に出さない）。
      * コマンドを登録せずに、VM → コマンド → VM の同期的な再入を作るための入口。
      *
-     * 本文が [CAPTURE_MARKER] なら、`src` で始まる名前のシナリオの記録中であれば `say` を実行した [source] を記録し、放送は止める。
+     * 本文が [CAPTURE_MARKER] なら、`src` で始まる名前のシナリオか `safe` の記録中であれば `say` を実行した [source] を記録し、放送は止める。
      */
     fun allowCommandMessage(text: String, source: CommandSourceStack): Boolean {
         if (text == CAPTURE_MARKER) {
@@ -1594,6 +1595,303 @@ object ManualScenarios {
             val detail = if (passed) "$fixed" else "期待値 $expectation / src_withd: $fixed / src_with: $dynamic"
             source.judge("srccache", passed, "$label ${index + 1} 回目（${if (high) "元の" else "下げた"}権限）", detail)
         }
+    }
+
+    // ---- safe: 保護版のコマンド命令 ----
+
+    /**
+     * `safe`: 保護版の命令 `srun` / `seval` / `srund` / `sevald` / `srunall` が、実行の失敗だけを保護し、解析の失敗は
+     * 対応する既存の命令（`run` / `eval` / `rund` / `evald` / `runall`）と同じメッセージの例外にすることを確認する。
+     *
+     * 手動の手順（準備は [sourceExpansion] の 1. と 2. と同じ）:
+     * 1. チャットで `!mcvm safe` を実行する。
+     * 2. まとめの行までが、次の順にすべて `safe: OK` で始まることを確認する（`NG` は赤字で、期待と違う命令ごとの結果が続く）。
+     *    1 つの行で 5 つの命令と、対応する既存の命令を [SAFE_REPEAT] 回ずつ実行して比べる。固定の命令（`srund` / `sevald` /
+     *    `srunall`）の 2 回目以降は、解析結果の保持の規則を通る（解析できない文字列は、毎回解析する扱いになる）。
+     *    - 成功: 既存の命令と同じ結果になる。
+     *    - 実行の失敗（対象が見つからない）: 既存の命令は例外になる。保護版は次の命令へ進み、`seval` / `sevald` だけが `0` を積む。
+     *      文脈へ表示されたメッセージは、既存の命令と同じになる。
+     *    - 解析の失敗（構文の間違い・存在しないコマンド・途中で終わるコマンド・権限の不足）: 保護版も `mcvm.lang.CommandException` に
+     *      なり、メッセージが既存の命令と同じになる。途中で終わるコマンドは `unknown command: <コマンド>`、
+     *      ほかは Minecraft のエラー文（ゲームの言語設定に従う）。
+     *    - `runall`: 最初の失敗で終わる（`[10]`）。`srunall`: 失敗したコマンドの後も続く（`[10, 20, 30]`）。
+     *      `srunall`（途中に解析の失敗）: その時点で例外になる（`[10, 20]`）。数は、実行されたコマンドの印（水平の向き）である。
+     * 3. `safe: まとめ: すべて OK（n / n）` と出ることを確認する。
+     * 4. チャットの比較: `safe: ==== チャットの比較` の行の後に、同じコマンドを `run`（失敗は `try` で捕捉）と `srun` で 1 回ずつ
+     *    実行した表示が、見出しの行に続いて出る。次の 2 組のそれぞれで、`run` の見出しと `srun` の見出しの下の表示が、
+     *    文言・色・行数とも同じであることを目で確かめる。
+     *    - 失敗: エンティティが見つからない旨の赤字が 1 行ずつ。
+     *    - 成功: ゲーム内時刻の表示が 1 行ずつ（ゲームルールでコマンドの結果の表示を切っていれば、どちらも出ない）。
+     * 5. 名前の扱い: `safe: 参考` で始まる行に、存在しない目的と、存在しない関数の名前を使ったコマンドが、命令ごとに
+     *    「保護された」か「例外になった」か、既存の命令ではどのメッセージになるかが表示される。
+     *    合否の判定には含めない。表示された内容を控える。
+     * 6. `safe: 終わり` の行が出ることを確認する。
+     *
+     * 使うコマンドは、読み取りだけのものと、放送を止める `say` だけである。エンティティ・目的・関数は作らず、ワールドの内容は変えない。
+     */
+    private fun safe(source: CommandSourceStack) {
+        if (!source.canCapture("safe")) return
+        val lowered = source.withPermission(LevelBasedPermissionSet.ALL)
+        val results = listOf(
+            source.checkSafeSuccess(GAME_MASTER_COMMAND),
+            source.checkProtected("対象が見つからない", MISSING_TARGET),
+            source.checkThrown("構文の間違い", "time query gametime nope"),
+            source.checkThrown("構文の間違い（引数）", "data get entity @e[tag=$NONE_TAG,limit=nope]"),
+            source.checkThrown("存在しないコマンド", SAFE_UNKNOWN_COMMAND),
+            source.checkThrown("途中で終わる", "time query", "unknown command: time query"),
+            source.checkThrown("途中で終わる（修飾だけ）", "execute as @s", "unknown command: execute as @s"),
+            source.checkThrown("権限の不足", GAME_MASTER_COMMAND, context = lowered),
+        ) + checkSafeRunAll(source)
+        source.summarize("safe", results)
+
+        source.info("safe: ==== チャットの比較（見出しの下の表示を run と srun で見比べる） ====")
+        source.showSameChat("失敗", MISSING_TARGET)
+        source.showSameChat("成功", GAME_MASTER_COMMAND)
+        source.info("safe: ==== チャットの比較 ここまで ====")
+
+        source.showNameHandling("存在しない目的", "scoreboard players get @s mcvm_safe_no_such_objective")
+        source.showNameHandling("存在しない関数", "function mcvm_testmod:safe_no_such_function")
+        source.info("safe: 終わり")
+    }
+
+    /** 見つかる対象が無い、読み取りだけのコマンド。 */
+    private const val MISSING_TARGET: String = "data get entity @e[tag=mcvm_none,limit=1]"
+    private const val SAFE_UNKNOWN_COMMAND: String = "mcvm_safe_no_such_command"
+    private const val COMMAND_EXCEPTION: String = "mcvm.lang.CommandException"
+
+    /** `safe` で、同じ命令をくり返す回数。固定の命令で、保持の規則を通る 2 回目以降も確かめるため 2 以上にする。 */
+    private const val SAFE_REPEAT: Int = 3
+
+    /** `safe` で、命令の前から Int スタックにある値。命令が既存の値を変えないことを確かめる。 */
+    private const val SAFE_EXISTING_VALUE: Int = 7
+
+    /** 既存のコマンド命令 [original] と、その保護版 [protected] の組。[pushesResult] は結果を Int スタックに積むかどうか。 */
+    private enum class SafeForm(val original: Int, val protected: Int, val pushesResult: Boolean) {
+        RUN(I.RUN, I.SRUN, false),
+        EVAL(I.EVAL, I.SEVAL, true),
+        RUND(I.RUND, I.SRUND, false),
+        EVALD(I.EVALD, I.SEVALD, true),
+        RUNALL(I.RUNALL, I.SRUNALL, false);
+
+        /** [safe] なら保護版、そうでなければ既存の命令の名前。 */
+        fun instruction(safe: Boolean): String = (if (safe) "s" else "") + name.lowercase()
+
+        /** [instruction] の命令を実行する関数のシグネチャ。 */
+        fun signature(safe: Boolean): String = "${instruction(safe)}()"
+    }
+
+    /** [form] の命令（[safe] なら保護版）で [command] を実行する命令を書き込む。 */
+    private fun FrameImage.execute(form: SafeForm, safe: Boolean, command: String) {
+        val opcode = if (safe) form.protected else form.original
+        when (form) {
+            SafeForm.RUN, SafeForm.EVAL -> {
+                text(command)
+                append(opcode)
+            }
+            SafeForm.RUND, SafeForm.EVALD -> {
+                append(opcode)
+                appendIndex(addStringPool(command))
+            }
+            SafeForm.RUNALL -> {
+                append(opcode)
+                appendIndex(addCommandArray(command))
+            }
+        }
+    }
+
+    /**
+     * 命令を 1 回実行した結果。[error] は捕捉した例外（無ければ null）、[ints] は Int スタックに残った値、
+     * [continued] は次の命令へ進んだかどうか、[shown] は文脈へ表示されたメッセージ。
+     */
+    private data class SafeOutcome(
+        val error: String?,
+        val ints: List<Int>,
+        val continued: Boolean,
+        val shown: List<String>,
+    ) {
+        override fun toString(): String =
+            "${error ?: "例外なし"}、Int スタック $ints、${if (continued) "次の命令へ進んだ" else "中断した"}、表示 $shown"
+    }
+
+    /** [form] の保護版の結果 [safe] と、対応する既存の命令の結果 [original]。 */
+    private class SafeComparison(val form: SafeForm, val safe: SafeOutcome, val original: SafeOutcome)
+
+    /**
+     * [command] を 5 組の命令で [SAFE_REPEAT] 回ずつ、[context] の文脈で実行して結果を返す。
+     * 文脈へ表示されたメッセージは記録だけして、チャットには出さない。
+     */
+    private fun compareSafeForms(command: String, context: CommandSourceStack): List<SafeComparison> {
+        var continued = false
+        val vm = scenarioVm {
+            native("continued()") { continued = true }
+            for (form in SafeForm.entries) {
+                for (safe in listOf(true, false)) {
+                    function(form.signature(safe)) {
+                        catchingAll {
+                            append(I.PUSH_1, SAFE_EXISTING_VALUE)
+                            execute(form, safe, command)
+                            call("continued()")
+                        }
+                    }
+                }
+            }
+        }
+
+        fun outcome(form: SafeForm, safe: Boolean): SafeOutcome {
+            continued = false
+            val shown = mutableListOf<String>()
+            return vm.withSource(context.recordingMessages(shown, forward = false)) {
+                call(form.signature(safe))
+                val error = if (stackDepth(StackType.OBJECT) > 0) takeCaughtException() else null
+                val ints = List(stackDepth(StackType.INT)) { popInt() }.asReversed()
+                SafeOutcome(error, ints, continued, shown)
+            }
+        }
+        return SafeForm.entries.flatMap { form ->
+            List(SAFE_REPEAT) { SafeComparison(form, safe = outcome(form, true), original = outcome(form, false)) }
+        }
+    }
+
+    /**
+     * [comparisons] がすべて [isExpected] を満たすかを 1 行で表示する。満たさなければ、期待と違う命令ごとの最初の結果を続ける。
+     */
+    private fun CommandSourceStack.judgeSafe(
+        subject: String,
+        comparisons: List<SafeComparison>,
+        expectation: String,
+        isExpected: (SafeComparison) -> Boolean,
+    ): Boolean {
+        val unexpected = comparisons.filterNot(isExpected).distinctBy { it.form }
+        val detail = if (unexpected.isEmpty()) expectation else
+            "期待値 $expectation" + unexpected.joinToString("") {
+                " / ${it.form.instruction(true)}: ${it.safe} / ${it.form.instruction(false)}: ${it.original}"
+            }
+        return judge("safe", unexpected.isEmpty(), subject, detail)
+    }
+
+    /** 成功する [command] の結果が、既存の命令と同じになる。 */
+    private fun CommandSourceStack.checkSafeSuccess(command: String): Boolean =
+        judgeSafe("成功 [$command]", compareSafeForms(command, this), "既存の命令と同じ結果") {
+            it.safe == it.original && it.safe.error == null && it.safe.continued
+        }
+
+    /** 実行に失敗する [command] で、既存の命令は例外になり、保護版は次へ進む（結果を積む命令だけが 0 を積む）。 */
+    private fun CommandSourceStack.checkProtected(label: String, command: String): Boolean {
+        val comparisons = compareSafeForms(command, this)
+        val message = comparisons.firstNotNullOfOrNull { it.original.error }
+        return judgeSafe(
+            "$label [$command]",
+            comparisons,
+            "保護されて次へ進み、seval / sevald だけが 0 を積む（既存の命令: $message）",
+        ) {
+            val original = it.original
+            val error = original.error
+            val ints = listOf(SAFE_EXISTING_VALUE) + if (it.form.pushesResult) listOf(0) else emptyList()
+            error != null && error.startsWith("$COMMAND_EXCEPTION: ") && !original.continued &&
+                original.shown.isNotEmpty() && original.shown.all { shown -> shown in error } &&
+                it.safe == SafeOutcome(null, ints, continued = true, original.shown)
+        }
+    }
+
+    /**
+     * 解析に失敗する [command] で、保護版も既存の命令と同じ例外になり、文脈へ何も表示されない（表示があれば、実行の失敗である）。
+     * [message] が null でなければ、例外のメッセージがそれと一致することも確かめる。
+     */
+    private fun CommandSourceStack.checkThrown(
+        label: String,
+        command: String,
+        message: String? = null,
+        context: CommandSourceStack = this,
+    ): Boolean {
+        val comparisons = compareSafeForms(command, context)
+        val expected = message?.let { "$COMMAND_EXCEPTION: $it" }
+        val shownError = expected ?: comparisons.firstNotNullOfOrNull { it.original.error }
+        return judgeSafe("$label [$command]", comparisons, "既存の命令と同じ例外: $shownError") {
+            val error = it.original.error
+            error != null && error.startsWith("$COMMAND_EXCEPTION: ") && (expected == null || error == expected) &&
+                !it.original.continued && it.original.shown.isEmpty() && it.safe == it.original
+        }
+    }
+
+    /**
+     * `runall` は最初の失敗で終わり、`srunall` は実行の失敗の後も続き、解析の失敗では終わることを確かめる。
+     * 実行されたコマンドは、水平の向きを印にした記録用の `say` で見分ける。
+     */
+    private fun checkSafeRunAll(source: CommandSourceStack): List<Boolean> {
+        fun marked(yaw: Int): String = "execute rotated $yaw 0 run $CAPTURE_COMMAND"
+        val failing = arrayOf(marked(10), MISSING_TARGET, marked(20), MISSING_TARGET, marked(30))
+        val rejected = arrayOf(marked(10), MISSING_TARGET, marked(20), SAFE_UNKNOWN_COMMAND, marked(30))
+        val vm = scenarioVm {
+            fun define(signature: String, opcode: Int, commands: Array<String>) = function(signature) {
+                catchingAll {
+                    append(opcode)
+                    appendIndex(addCommandArray(*commands))
+                }
+            }
+            define("runall()", I.RUNALL, failing)
+            define("srunall()", I.SRUNALL, failing)
+            define("rejected()", I.SRUNALL, rejected)
+        }
+
+        fun check(subject: String, signature: String, expected: List<Int>, throws: Boolean): Boolean {
+            val outcomes = List(SAFE_REPEAT) {
+                var error: String? = null
+                val executed = captureSources {
+                    vm.withSource(source.recordingMessages(mutableListOf(), forward = false)) {
+                        call(signature)
+                        if (stackDepth(StackType.OBJECT) > 0) error = takeCaughtException()
+                    }
+                }
+                executed.map { it.rotation.y.toInt() } to error
+            }
+            val passed = outcomes.all { (executed, error) ->
+                executed == expected &&
+                    if (throws) error != null && error.startsWith("$COMMAND_EXCEPTION: ") else error == null
+            }
+            val expectation = "実行された印 $expected、${if (throws) "例外あり" else "例外なし"}"
+            val detail = if (passed) "$expectation（${outcomes.first().second ?: "最後まで実行"}）" else
+                "期待値 $expectation / 実際の値 $outcomes"
+            return source.judge("safe", passed, subject, detail)
+        }
+        return listOf(
+            check("runall（比較用。途中に実行の失敗）", "runall()", listOf(10), throws = true),
+            check("srunall（途中に実行の失敗が 2 つ）", "srunall()", listOf(10, 20, 30), throws = false),
+            check("srunall（途中に実行の失敗と解析の失敗）", "rejected()", listOf(10, 20), throws = true),
+        )
+    }
+
+    /** [command] を `run`（失敗は `try` で捕捉）と `srun` で 1 回ずつ実行し、Minecraft の表示を見出しの下にそのまま出す。 */
+    private fun CommandSourceStack.showSameChat(label: String, command: String) {
+        val vm = scenarioVm {
+            for (safe in listOf(false, true)) {
+                function(SafeForm.RUN.signature(safe)) { catchingAll { execute(SafeForm.RUN, safe, command) } }
+            }
+        }
+        vm.withSource(this) {
+            for (safe in listOf(false, true)) {
+                info("safe: ---- $label [$command] を ${SafeForm.RUN.instruction(safe)} で実行 ----")
+                call(SafeForm.RUN.signature(safe))
+                if (stackDepth(StackType.OBJECT) > 0) popObject()
+            }
+        }
+    }
+
+    /** [command] の失敗が命令ごとに保護されたか例外になったかと、既存の命令でのメッセージを表示する。合否は判定しない。 */
+    private fun CommandSourceStack.showNameHandling(label: String, command: String) {
+        val comparisons = compareSafeForms(command, this)
+        val handling = comparisons.groupBy { it.form }.map { (form, rounds) ->
+            val states = rounds.map {
+                when {
+                    it.original.error == null -> "失敗しなかった"
+                    it.safe.error == null -> "保護された"
+                    else -> "例外になった（${it.safe.error}）"
+                }
+            }
+            "${form.instruction(true)}: ${states.distinct().joinToString(" → ")}"
+        }
+        val messages = comparisons.map { it.original.error ?: "例外なし" }.distinct()
+        info("safe: 参考 $label [$command] ${handling.joinToString("、")}")
+        info("safe: 参考 $label 既存の命令: ${messages.joinToString(" / ")}")
     }
 
     // ---- 次の tick 以降の実行（M10） ----
