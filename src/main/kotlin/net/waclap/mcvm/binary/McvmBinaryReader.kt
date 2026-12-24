@@ -6,6 +6,7 @@ package net.waclap.mcvm.binary
 import java.io.InputStream
 import net.waclap.mcvm.model.McvmClass
 import net.waclap.mcvm.model.McvmModel
+import net.waclap.mcvm.model.McvmPhaseException
 
 /**
  * バイナリ形式のバイト列を読み、クラス定義を未確定の VM に登録する公開の入口（要件 4.1, 4.5, 4.7, 8.2, 8.3）。
@@ -24,7 +25,7 @@ object McvmBinaryReader {
      *   またはクラスモデルによる登録の拒否（[BinaryFormatError.DEFINITION_REJECTED]）。
      */
     fun read(vm: McvmModel, bytes: ByteArray, natives: NativeBinder = NativeBinder.NONE): List<McvmClass> {
-        check(!vm.isConfirmed) { "VM is already confirmed: read into an unconfirmed VM" }
+        if (vm.isConfirmed) throw McvmPhaseException("VM is already confirmed: read into an unconfirmed VM")
         return DefinitionLoader.load(vm, RecordDecoder.decode(bytes), natives)
     }
 
@@ -34,7 +35,7 @@ object McvmBinaryReader {
      * 確定済みの VM なら、[input] を読む前に拒否する。投げる例外はバイト列を受け取る版と同じ。
      */
     fun read(vm: McvmModel, input: InputStream, natives: NativeBinder = NativeBinder.NONE): List<McvmClass> {
-        check(!vm.isConfirmed) { "VM is already confirmed: read into an unconfirmed VM" }
+        if (vm.isConfirmed) throw McvmPhaseException("VM is already confirmed: read into an unconfirmed VM")
         return read(vm, input.readAllBytes(), natives)
     }
 }

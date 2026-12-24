@@ -23,6 +23,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  * - 値を作らない命令（算術・分岐・ホルダー・フィールド命令と `try` / `tryend`）のループの確保量が 0。
  * - `src_next` による source の切り替えのくり返しの確保量が 0（vm-source-instructions 要件 3.10）。
  * - source スタックを設置した VM での `try` / `tryend` のくり返しの確保量が 0（同 要件 5.7）。
+ * - `srund` のくり返しの確保量が、コマンドが成功しても、保護する失敗で終わっても 0（VM の例外オブジェクトも作らない）。
  * - バイトコード内の `fun` / `method` による通常関数の呼び出し 1 回あたりの確保がフレーム 1 個（[MAX_FRAME_BYTES] 以内）。
  * - Kotlin からの入口の呼び出し 1 回あたりの確保も、入口の関数のフレーム 1 個だけ（ネイティブ関数ならフレームも作らず 0）。
  *
@@ -182,6 +183,47 @@ class InterpreterAllocationTest {
         }
         kit.assertDepths()
         assertEquals(1, sources.depth)
+        assertTrue(bytes <= ZERO_TOLERANCE, "allocated $bytes bytes for $LOOP_COUNT iterations")
+    }
+
+    @Test
+    fun `a loop of successful srund does not allocate`() = assertSafeCommandLoopDoesNotAllocate { 1 }
+
+    @Test
+    fun `a loop of protected srund failures creates no exception object`() {
+        val failure = McvmCommandException.lightweight("failed") // 例外の生成を計測に含めないよう、使い回す
+        assertSafeCommandLoopDoesNotAllocate { throw failure }
+    }
+
+    /** [command] を実行器として `srund` を [LOOP_COUNT] 回くり返し、確保しないことを確かめる。 */
+    private fun assertSafeCommandLoopDoesNotAllocate(command: () -> Int) {
+        val kit = BytecodeTestKit(Mcvm.create(maxInstruction = Int.MAX_VALUE))
+        var calls = 0
+        kit.vm.commandExecutor = McvmCommandExecutor {
+            calls++
+            command()
+        }
+        kit.function("loop(I)") {
+            val text = addStringPool("say hi")
+            val loop = createAnchor()
+            val end = createAnchor()
+            placeAnchor(loop)
+            append(I.DUP_I, I.SETF)
+            op(I.JEL, end)
+            op(I.SRUND, text)
+            append(I.PUSH_1, 1, I.ISUB)
+            op(I.JMP, loop)
+            placeAnchor(end)
+            append(I.DROP_I, I.RET)
+        }
+        kit.confirm()
+        val bytes = AllocationMeter.allocatedBytes(iterations = 1, warmup = LOOP_WARMUP) {
+            calls = 0
+            kit.vm.pushInt(LOOP_COUNT)
+            kit.testClass("loop(I)")
+        }
+        assertEquals(LOOP_COUNT, calls)
+        kit.assertDepths()
         assertTrue(bytes <= ZERO_TOLERANCE, "allocated $bytes bytes for $LOOP_COUNT iterations")
     }
 

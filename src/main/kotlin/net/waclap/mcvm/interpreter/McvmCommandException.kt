@@ -16,6 +16,8 @@ class McvmCommandException private constructor(
     message: String,
     cause: Throwable?,
     writableStackTrace: Boolean,
+    /** 失敗の内部の区別。[lightweight] で指定したとき以外は、常に [CommandFailureKind.FAILED]。 */
+    internal val kind: CommandFailureKind,
 ) : RuntimeException(message, cause, true, writableStackTrace) {
     /**
      * スタックトレースを記録する例外を作る。
@@ -23,7 +25,7 @@ class McvmCommandException private constructor(
      * @param message 失敗の内容。
      * @param cause 失敗の原因（無ければ null）。
      */
-    constructor(message: String, cause: Throwable? = null) : this(message, cause, true)
+    constructor(message: String, cause: Throwable? = null) : this(message, cause, true, CommandFailureKind.FAILED)
 
     /** スタックトレースを記録していない（[lightweight] で作った）例外か。 */
     internal val isLightweight: Boolean = !writableStackTrace
@@ -33,6 +35,7 @@ class McvmCommandException private constructor(
      *
      * [isLightweight] なら、同じメッセージと原因で作り直す（スタックトレースは作り直した位置から始まる）。
      * そうでなければ自分自身を返す。
+     * 作り直すときは [kind] を引き継がず、[CommandFailureKind.FAILED] に戻す（内部の区別を、内部の経路の外へ出さない）。
      */
     internal fun withStackTrace(): McvmCommandException =
         if (isLightweight) McvmCommandException(message.orEmpty(), cause) else this
@@ -43,8 +46,12 @@ class McvmCommandException private constructor(
          *
          * @param message 失敗の内容。
          * @param cause 失敗の原因（無ければ null）。原因自身のスタックトレースは保持される。
+         * @param kind 失敗の内部の区別。
          */
-        fun lightweight(message: String, cause: Throwable? = null): McvmCommandException =
-            McvmCommandException(message, cause, false)
+        fun lightweight(
+            message: String,
+            cause: Throwable? = null,
+            kind: CommandFailureKind = CommandFailureKind.FAILED,
+        ): McvmCommandException = McvmCommandException(message, cause, false, kind)
     }
 }

@@ -7,6 +7,7 @@ import net.waclap.mcvm.model.FrameImage
 import net.waclap.mcvm.model.McvmClass
 import net.waclap.mcvm.model.McvmFunction
 import net.waclap.mcvm.model.McvmModel
+import net.waclap.mcvm.model.McvmPhaseException
 import net.waclap.mcvm.model.NativeFunction
 
 /**
@@ -26,7 +27,7 @@ internal object DefinitionCapture {
      * @throws McvmBinaryFormatException [classes] に [vm] 以外のクラスが含まれるとき（[BinaryFormatError.FOREIGN_CLASS]、要件 1.6）。
      */
     fun capture(vm: McvmModel, classes: List<McvmClass>): List<ClassRecord> {
-        check(vm.isConfirmed) { "VM is not confirmed: confirm() before writing" }
+        if (!vm.isConfirmed) throw McvmPhaseException("VM is not confirmed: confirm() before writing")
         val targets = LinkedHashSet<McvmClass>()
         for (clazz in classes) {
             if (clazz.vm !== vm) {

@@ -4,10 +4,12 @@
 package net.waclap.mcvm.interpreter
 
 import net.waclap.mcvm.model.FrameImage
+import net.waclap.mcvm.model.McvmPhaseException
 import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
 
 /**
- * コマンド実行命令（`run` / `eval` / `rund` / `evald` / `runall`。0xD2〜0xD6）を実行する（要件 13.3–13.8）。
+ * コマンド実行命令（`run` / `eval` / `rund` / `evald` / `runall`。0xD2〜0xD6）と、その失敗を保護する版
+ * （`srun` / `seval` / `srund` / `sevald` / `srunall`。0xF6〜0xFA）を実行する（要件 13.3–13.8）。
  *
  * 主ループの第 1 段の `when` から委ねられる第 2 段。`rund` / `evald` / `runall` の `$0` は主ループが解読して [index] に渡す
  * （`run` / `eval` では 0）。
@@ -20,6 +22,10 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  * - 実行器が無い・実行器が失敗した場合は [executeCommandTranslated] がコマンド失敗にする（要件 13.6, 13.7, 18.12）。
  * - `rund` / `evald` / `runall`（配列の各コマンド）はバイトコードに固定の文字列として、`run` / `eval` は固定でない文字列として
  *   [executeCommandTranslated] に渡す（`fixed`。vm-command-parse-cache 要件 1.2, 2.1）。
+ *
+ * 保護版の命令は、オペランドの扱い・失敗の種類・`fixed` が、先頭の `s` を除いた命令と同じで、実行だけを
+ * [executeCommandProtected] に任せる。保護した失敗では、`seval` / `sevald` は 0 を積み、`srunall` は残りのコマンドを続ける。
+ * 保護しない失敗は例外になり、`srunall` もその時点で終わる。結果を積むのは保護の外なので、Int スタックの溢れは `eval` と同じ例外になる。
  *
  * コマンドの実行は実行器の処理に比べて軽いため、プール・コマンド配列は主ループでキャッシュせず、この命令の中で [function] から読む。
  *
@@ -35,10 +41,15 @@ internal fun Mcvm.execCommand(op: Int, index: Int, function: FrameImage, instrSt
         I.EVAL -> pushInt(executeCommandTranslated(popCommand(function, instrStart), function, instrStart))
         I.RUND -> executeCommandTranslated(pooledString(index, function, instrStart), function, instrStart, fixed = true)
         I.EVALD -> pushInt(executeCommandTranslated(pooledString(index, function, instrStart), function, instrStart, fixed = true))
-        I.RUNALL -> {
-            val arrays = function.commandArrays
-            if (index !in arrays.indices) throw outOfRange("command array", index, arrays.size, function, instrStart)
-            for (command in arrays[index]) executeCommandTranslated(command, function, instrStart, fixed = true)
+        I.RUNALL -> for (command in commandArray(index, function, instrStart)) {
+            executeCommandTranslated(command, function, instrStart, fixed = true)
+        }
+        I.SRUN -> executeCommandProtected(popCommand(function, instrStart), function, instrStart, fixed = false)
+        I.SEVAL -> pushInt(executeCommandProtected(popCommand(function, instrStart), function, instrStart, fixed = false))
+        I.SRUND -> executeCommandProtected(pooledString(index, function, instrStart), function, instrStart, fixed = true)
+        I.SEVALD -> pushInt(executeCommandProtected(pooledString(index, function, instrStart), function, instrStart, fixed = true))
+        I.SRUNALL -> for (command in commandArray(index, function, instrStart)) {
+            executeCommandProtected(command, function, instrStart, fixed = true)
         }
         else -> error("not a command instruction: $op") // 主ループはコマンド命令だけを委ねるので到達しない
     }
@@ -56,7 +67,7 @@ internal fun Mcvm.execCommand(op: Int, index: Int, function: FrameImage, instrSt
  * @throws VmThrow 実行器が無いとき、または実行が失敗したとき。
  */
 internal fun Mcvm.runCommandFromKotlin(command: String): Int {
-    check(isConfirmed) { "MCrafty VM is not confirmed yet: run($command)" }
+    if (!isConfirmed) throw McvmPhaseException("MCrafty VM is not confirmed yet: run($command)")
     return executeCommandTranslated(command)
 }
 
@@ -69,6 +80,13 @@ internal fun Mcvm.pooledString(index: Int, function: FrameImage, instrStart: Int
     val pool = function.stringPool
     if (index !in pool.indices) throw outOfRange("string pool", index, pool.size, function, instrStart)
     return pool[index]
+}
+
+/** コマンド配列の [index] 番。範囲外なら不正コードの組み込み例外。 */
+private fun Mcvm.commandArray(index: Int, function: FrameImage, instrStart: Int): Array<String> {
+    val arrays = function.commandArrays
+    if (index !in arrays.indices) throw outOfRange("command array", index, arrays.size, function, instrStart)
+    return arrays[index]
 }
 
 /** プール・コマンド配列の番号 [index] が範囲外であることを示す不正コード例外（要件 2.4）。 */

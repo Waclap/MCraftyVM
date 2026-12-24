@@ -84,6 +84,37 @@ class ContractTypesTest {
     }
 
     @Test
+    fun `command exceptions are of the failed kind unless the internal factory says otherwise`() {
+        assertEquals(CommandFailureKind.FAILED, McvmCommandException("failed").kind)
+        assertEquals(CommandFailureKind.FAILED, McvmCommandException("failed", RuntimeException("cause")).kind)
+        assertEquals(CommandFailureKind.FAILED, McvmCommandException.lightweight("failed").kind)
+    }
+
+    @Test
+    fun `lightweight command exception keeps the given kind`() {
+        val cause = IllegalStateException("cause")
+        for (kind in CommandFailureKind.entries) {
+            val e = McvmCommandException.lightweight("failed", cause, kind)
+            assertEquals(kind, e.kind)
+            assertEquals("failed", e.message)
+            assertSame(cause, e.cause)
+            assertTrue(e.isLightweight)
+        }
+    }
+
+    @Test
+    fun `withStackTrace resets the kind to failed`() {
+        val cause = IllegalStateException("cause")
+        for (kind in CommandFailureKind.entries) {
+            val full = McvmCommandException.lightweight("failed", cause, kind).withStackTrace()
+            assertEquals(CommandFailureKind.FAILED, full.kind)
+            assertEquals("failed", full.message)
+            assertSame(cause, full.cause)
+            assertFalse(full.isLightweight)
+        }
+    }
+
+    @Test
     fun `vm commands use the installed vm path until the executor is set again`() {
         val vm = Mcvm.create()
         val executor = McvmCommandExecutor { 1 }

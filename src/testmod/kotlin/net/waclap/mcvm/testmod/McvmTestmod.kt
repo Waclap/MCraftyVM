@@ -17,7 +17,7 @@ import net.fabricmc.fabric.api.message.v1.ServerMessageEvents
  *
  * ほかに、シナリオの補助として次のイベントを登録する。
  * - サーバー tick の終わり: 次の tick 以降に予約した処理（M10）を実行する。
- * - コマンドによるメッセージの放送の直前: M14 の再帰用の入口と、`src` で始まる名前のシナリオの source の記録
+ * - コマンドによるメッセージの放送の直前: M14 の再帰用の入口と、`src` で始まる名前のシナリオと `safe` の source の記録
  *   （[ManualScenarios.allowCommandMessage]）。
  * - サーバーの停止: 未実行の予約を捨てる。
  */

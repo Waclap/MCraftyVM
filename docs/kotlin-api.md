@@ -93,9 +93,9 @@ fn.append(I.LOAD); fn.appendIndex(3)     // load $3
 |----------|--------|----------|
 | `addSignaturePool(text)` / `addSignaturePools(vararg)` | メソッドシグネチャ | `fun`・`method`・`init` |
 | `addClassPool("^name")` / `addClassPools(vararg)` | クラスシグネチャ | `fun`・`init`・`isinst`・`checkchild`・`mget_*`・`mset_*` |
-| `addStringPool(value)` / `addStringPools(vararg)` | 文字列 | `string`・`str_ex`・`rund`・`evald`・`src_withd` |
+| `addStringPool(value)` / `addStringPools(vararg)` | 文字列 | `string`・`str_ex`・`rund`・`evald`・`srund`・`sevald`・`src_withd` |
 | `addLongPool(value)` / `addLongPools(vararg)` | Long | `long`・`long_ex` |
-| `addCommandArray(vararg commands)` | コマンド配列 | `runall` |
+| `addCommandArray(vararg commands)` | コマンド配列 | `runall`・`srunall` |
 
 - 複数追加する版は、最初の要素の番号を返します。
 - クラスシグネチャのプールには、まだ登録していないクラスも追加できます。クラスへの解決は `confirm()` のときに行います。
@@ -401,7 +401,7 @@ VM の作成時に、次の組み込み例外クラスが登録されます。`m
 | `mcvm.lang.NegativeArraySizeException` | 負の大きさの配列の作成 |
 | `mcvm.lang.StackOverflowException` | スタック・呼び出しの深さ・変数領域の上限を超えた |
 | `mcvm.lang.InvalidCodeException` | 不正なバイトコード（未定義の opcode、変数・ホルダー・プール・アンカー・フィールド・メンバーの番号の範囲外、関数の末尾を越えた実行、反復要素が無い `src_next` / `src_pop` など） |
-| `mcvm.lang.CommandException` | コマンドの実行、または `src_with` / `src_withd` の[修飾の展開](minecraft.md#展開の失敗)に失敗した |
+| `mcvm.lang.CommandException` | コマンドの実行、または `src_with` / `src_withd` の[修飾の展開](minecraft.md#展開の失敗)に失敗した（`srun` などが[保護した失敗](minecraft.md#失敗しても続ける命令)を除く） |
 | `mcvm.lang.NativeException` | ネイティブ関数から予期しない例外が出た |
 | `mcvm.lang.ClassInitializationException` | クラスの初期化関数が失敗した。フィールド 1 に原因の例外を持つ |
 

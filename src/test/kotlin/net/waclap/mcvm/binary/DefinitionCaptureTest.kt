@@ -15,6 +15,7 @@ import kotlin.test.assertTrue
 import net.waclap.mcvm.model.ClassInitState
 import net.waclap.mcvm.model.FrameImage
 import net.waclap.mcvm.model.McvmClass
+import net.waclap.mcvm.model.McvmPhaseException
 
 /**
  * VM の定義を中間レコードとして収集する [DefinitionCapture] のテスト
@@ -248,5 +249,12 @@ class DefinitionCaptureTest {
 
         assertEquals(NativeBinder.CLASS_INITIALIZER, fixture.normalInitializer.signature.text)
         assertEquals(NativeBinder.CLASS_INITIALIZER, fixture.leaf.initializer?.signature?.text)
+    }
+
+    @Test
+    fun `capturing an unconfirmed VM is a phase violation with the same message`() {
+        val error = assertFailsWith<IllegalStateException> { DefinitionCapture.capture(BinaryTestModel(), emptyList()) }
+        assertIs<McvmPhaseException>(error)
+        assertEquals("VM is not confirmed: confirm() before writing", error.message)
     }
 }

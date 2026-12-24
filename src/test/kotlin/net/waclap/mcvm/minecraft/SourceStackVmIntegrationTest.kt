@@ -3,6 +3,7 @@
 
 package net.waclap.mcvm.minecraft
 
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -13,6 +14,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import net.waclap.mcvm.interpreter.BuiltinExceptionKind
 import net.waclap.mcvm.interpreter.BytecodeTestKit
+import net.waclap.mcvm.interpreter.CommandFailureKind
 import net.waclap.mcvm.interpreter.Mcvm
 import net.waclap.mcvm.interpreter.McvmCommandException
 import net.waclap.mcvm.interpreter.McvmInstructionLimitException
@@ -862,6 +864,308 @@ class SourceStackVmIntegrationTest {
 
         assertEquals(listOf("src_withd:server:as @a", "alice:say after", "bob:say after"), calls)
         stack.assertOnlyServer()
+    }
+
+    // ---- 失敗を保護するコマンド命令（srun / seval / srund / sevald / srunall） ----
+
+    /** 保護版の命令 [op] と、対応する既存の命令 [plain]。 */
+    private enum class SafeCommand(val op: Int, val plain: Int) {
+        RUN(I.SRUN, I.RUN),
+        EVAL(I.SEVAL, I.EVAL),
+        RUND(I.SRUND, I.RUND),
+        EVALD(I.SEVALD, I.EVALD),
+        RUNALL(I.SRUNALL, I.RUNALL);
+
+        /** 結果を Int スタックに積む命令なら true。 */
+        val pushes get() = this == EVAL || this == EVALD
+
+        /** 固定のコマンドとして渡す命令なら `"fixed"`、String スタックから取り出す命令なら `"run"`。 */
+        val route get() = if (this == RUN || this == EVAL) "run" else "fixed"
+
+        /** この命令で実行するコマンド。`srunall` だけが複数を実行する。 */
+        val commands get() = if (this == RUNALL) listOf("c1", "c2", "c3") else listOf("c1")
+
+        /** 失敗させるコマンド。`srunall` では、前後のコマンドの扱いも分かるように途中のものにする。 */
+        val failing get() = if (this == RUNALL) "c2" else "c1"
+
+        /** [source] で [executed] を実行したときの [calls] の内容。 */
+        fun callsOn(source: String, executed: List<String> = commands) = executed.map { "$route:$source:$it" }
+    }
+
+    /** [pair] のコマンドを、保護版または既存の命令 [op] で実行する命令を書き込む。 */
+    private fun FrameImage.command(pair: SafeCommand, op: Int = pair.op) {
+        when (pair) {
+            SafeCommand.RUN, SafeCommand.EVAL -> {
+                text(pair.commands.single())
+                append(op)
+            }
+            SafeCommand.RUND, SafeCommand.EVALD -> {
+                append(op)
+                appendIndex(addStringPool(pair.commands.single()))
+            }
+            SafeCommand.RUNALL -> {
+                append(op)
+                appendIndex(addCommandArray(*pair.commands.toTypedArray()))
+            }
+        }
+    }
+
+    /**
+     * 固定のコマンドは `"fixed:文脈:コマンド"`、それ以外は `"run:文脈:コマンド"` を [calls] に記録してから
+     * [action] を実行する文脈スタック。修飾は、内容によらず `alice` と `bob` に展開する。
+     */
+    private inner class SafeSourceStack(private val action: (String, String) -> Int) : McvmSourceStack<String>({ source, command ->
+        calls += "run:$source:$command"
+        action(source, command)
+    }) {
+        override fun runFixed(source: String, command: String): Int {
+            calls += "fixed:$source:$command"
+            return action(source, command)
+        }
+
+        override fun expandSource(source: String, modifiers: String, fixed: Boolean): List<String> = listOf("alice", "bob")
+    }
+
+    /** [SafeSourceStack] を設置し、`server` を 1 つ積んだ VM の組み立てキットと文脈スタックを作る。 */
+    private fun safeKit(action: (String, String) -> Int): Pair<BytecodeTestKit, McvmSourceStack<String>> {
+        val vm = Mcvm.create()
+        val stack = vm.installSourceStack { SafeSourceStack(action) }
+        stack.push("server")
+        return BytecodeTestKit(vm) to stack
+    }
+
+    /**
+     * [pair] の保護版の命令が、対応する既存の命令と同じメッセージと発生位置のコマンド失敗を送出し、
+     * どちらも [executed] までを `server` で実行して終わることを確かめる。
+     *
+     * @param prepare 実行の前に文脈スタックを変える処理。
+     * @param action 実行中の VM のキットを受け取り、コマンドを実行する処理。
+     * @return 送出された例外のメッセージ。
+     */
+    private fun assertThrownLikePlain(
+        pair: SafeCommand,
+        executed: List<String>,
+        prepare: (McvmSourceStack<String>) -> Unit = {},
+        action: (BytecodeTestKit, String) -> Int,
+    ): String {
+        val (plain, safe) = listOf(pair.plain, pair.op).map { op ->
+            calls.clear()
+            lateinit var kit: BytecodeTestKit
+            val (created, stack) = safeKit { _, command -> action(kit, command) }
+            kit = created
+            kit.function {
+                command(pair, op)
+                append(I.RET)
+            }
+            prepare(stack)
+            val size = stack.size
+
+            val e = kit.runFailing()
+
+            kit.assertCommandFailure(e)
+            assertEquals(pair.callsOn("server", executed), calls, "$pair")
+            assertEquals(size, stack.size, "$pair")
+            kit.assertDepths()
+            e
+        }
+        assertEquals(plain.exceptionMessage, safe.exceptionMessage, "$pair")
+        assertEquals(plain.originPc, safe.originPc, "$pair")
+        return assertNotNull(safe.exceptionMessage)
+    }
+
+    /** 5 命令は、反復の前・反復の途中・反復の後のどれでも、その時の文脈で実行され、固定かどうかの区別が渡る。 */
+    @Test
+    fun `保護版の 5 命令は現在の文脈で実行され固定かどうかの区別が渡る`() {
+        val (kit, stack) = safeKit { source, _ -> source.length }
+        kit.function("all(T)") {
+            append(I.SRC_WITH)
+            for (pair in SafeCommand.entries) command(pair)
+            iterate { for (pair in SafeCommand.entries) command(pair) }
+            for (pair in SafeCommand.entries) command(pair)
+            append(I.RET)
+        }
+
+        kit.run("all(T)") { string("as @a") }
+
+        val sources = listOf("server", "alice", "bob", "server")
+        assertEquals(
+            sources.flatMap { source ->
+                listOf(
+                    "run:$source:c1", "run:$source:c1", // srun, seval
+                    "fixed:$source:c1", "fixed:$source:c1", // srund, sevald
+                    "fixed:$source:c1", "fixed:$source:c2", "fixed:$source:c3", // srunall
+                )
+            },
+            calls,
+        )
+        assertEquals(sources.flatMap { listOf(it.length, it.length) }, kit.popInts(), "seval と sevald の結果")
+        kit.assertDepths()
+        stack.assertOnlyServer()
+    }
+
+    /** 実行契約がコマンドの実行の前に拒否した失敗は、既存の命令と同じコマンド失敗になり、`srunall` の残りも実行しない。 */
+    @Test
+    fun `実行前の拒否は保護されず既存の命令と同じコマンド失敗になる`() {
+        for (pair in SafeCommand.entries) {
+            val executed = pair.commands.takeWhile { it != pair.failing } + pair.failing
+            val message = assertThrownLikePlain(pair, executed) { _, command ->
+                if (command == pair.failing) {
+                    throw McvmCommandException.lightweight("Unknown command", kind = CommandFailureKind.REJECTED)
+                }
+                1
+            }
+            assertTrue("Unknown command" in message, message)
+        }
+    }
+
+    /** 文脈が積まれていないときは、実行契約を呼ばずに、既存の命令と同じコマンド失敗になる。 */
+    @Test
+    fun `文脈が無いときは保護されず既存の命令と同じコマンド失敗になる`() {
+        for (pair in SafeCommand.entries) {
+            val message = assertThrownLikePlain(pair, emptyList(), prepare = { it.pop() }) { _, _ -> 1 }
+            assertTrue("no command source: c1" in message, message)
+        }
+    }
+
+    /** コマンドの処理から出た、確定前の VM の実行と確定後の登録の失敗は、包まれていても保護されない。 */
+    @Test
+    fun `コマンドの処理から出たフェーズ違反は保護されず既存の命令と同じコマンド失敗になる`() {
+        val violations = listOf<Pair<String, (BytecodeTestKit) -> Unit>>(
+            "not confirmed" to { Mcvm.create().run("say early") },
+            "not confirmed" to {
+                val other = BytecodeTestKit()
+                other.function { append(I.RET) } // 確定しない
+                other.vm.invokeStatic("test.Test", BytecodeTestKit.TEST)
+            },
+            "already confirmed" to { it.vm.createClass("test.Late", memberSize = 0, fieldSize = 0) },
+        )
+        for (pair in SafeCommand.entries) for ((part, violate) in violations) {
+            val executed = pair.commands.takeWhile { it != pair.failing } + pair.failing
+            val message = assertThrownLikePlain(pair, executed) { kit, command ->
+                if (command == pair.failing) violate(kit)
+                1
+            }
+            assertTrue(part in message, message)
+        }
+    }
+
+    /** 実行の失敗と、包まれたその他の例外は保護され、`srunall` の残りと後続の命令が同じ文脈で続く。 */
+    @Test
+    fun `実行の失敗と包まれたその他の例外は保護され処理が続く`() {
+        val failures = listOf(
+            McvmCommandException.lightweight("No entity was found"),
+            McvmCommandException("No entity was found"),
+            IllegalArgumentException("unexpected"),
+            IllegalStateException("not a phase violation"),
+            IOException("checked"),
+        )
+        for (pair in SafeCommand.entries) for (failure in failures) {
+            calls.clear()
+            val (kit, stack) = safeKit { _, command -> if (command == pair.failing) throw failure else 7 }
+            kit.function {
+                append(I.PUSH_1, 8)
+                command(pair)
+                append(I.PUSH_1, 9)
+                rund("say after")
+                append(I.RET)
+            }
+
+            kit.run()
+
+            assertEquals(pair.callsOn("server") + "fixed:server:say after", calls, "$pair: $failure")
+            assertEquals(if (pair.pushes) listOf(8, 0, 9) else listOf(8, 9), kit.popInts(), "$pair: $failure")
+            kit.assertDepths()
+            stack.assertOnlyServer()
+        }
+    }
+
+    /**
+     * コマンドから同じ関数を呼び続けて入れ子の上限に達すると、一番内側の命令の例外が、外側のどの保護版の命令にも
+     * 保護されず、同じ例外オブジェクトと発生位置のまま入口まで届く。メッセージは既存の命令と同じになる。
+     */
+    @Test
+    fun `入れ子の上限の例外は外側の保護版の命令に保護されず元の例外のまま届く`() {
+        for (pair in SafeCommand.entries) {
+            val messages = listOf(pair.plain, pair.op).map { op ->
+                calls.clear()
+                val passed = ArrayList<McvmRuntimeException>()
+                lateinit var kit: BytecodeTestKit
+                val (created, stack) = safeKit { _, _ ->
+                    try {
+                        kit.testClass("recurse()")
+                    } catch (e: McvmRuntimeException) {
+                        passed += e
+                        throw e
+                    }
+                    1
+                }
+                kit = created
+                val recurse = kit.function("recurse()") {
+                    append(I.PUSH_1, 8, I.DROP_I) // 入口の関数の命令と位置を変える
+                    command(pair, op)
+                    append(I.RET)
+                }
+                kit.function {
+                    command(pair, op)
+                    append(I.RET)
+                }
+
+                val e = kit.runFailing()
+
+                // 上限まで実行され、どの段でも残りのコマンドと後続の命令は実行されない
+                assertEquals(List(McvmSourceStack.MAX_COMMAND_NESTING) { "${pair.route}:server:c1" }, calls, "$pair")
+                kit.assertCommandFailure(e, "command nesting too deep (${McvmSourceStack.MAX_COMMAND_NESTING}): c1")
+                assertEquals(McvmSourceStack.MAX_COMMAND_NESTING, passed.size, "$pair")
+                val original = assertNotNull(passed.first().exception)
+                for (outer in passed + e) {
+                    assertSame(original, outer.exception, "$pair")
+                    assertSame(recurse, outer.originFunction, "$pair")
+                    assertEquals(passed.first().originPc, outer.originPc, "$pair")
+                }
+                kit.assertDepths()
+                assertEquals(0, kit.vm.frameDepth)
+                stack.assertOnlyServer()
+                e.exceptionMessage
+            }
+            assertEquals(messages[0], messages[1], "$pair")
+        }
+    }
+
+    /** 反復の途中のコマンドが文脈を積んだまま失敗しても、反復中の文脈に戻り、`src_next` で次の文脈へ進める。 */
+    @Test
+    fun `文脈を積んだまま失敗したコマンドを保護すると反復中の文脈に戻って続けられる`() {
+        for (pair in SafeCommand.entries) {
+            calls.clear()
+            lateinit var stack: McvmSourceStack<String>
+            val (kit, created) = safeKit { _, command ->
+                if (command == pair.failing) {
+                    stack.push("left1")
+                    stack.push("left2")
+                    throw McvmCommandException.lightweight("No entity was found")
+                }
+                1
+            }
+            stack = created
+            kit.function {
+                forEachSource("as @a") {
+                    command(pair)
+                    rund("say after")
+                }
+                rund("say end")
+                append(I.RET)
+            }
+
+            kit.run()
+
+            assertEquals(
+                listOf("alice", "bob").flatMap { pair.callsOn(it) + "fixed:$it:say after" } + "fixed:server:say end",
+                calls,
+                "$pair",
+            )
+            assertEquals(if (pair.pushes) listOf(0, 0) else emptyList(), kit.popInts(), "$pair")
+            kit.assertDepths()
+            stack.assertOnlyServer()
+        }
     }
 }
 

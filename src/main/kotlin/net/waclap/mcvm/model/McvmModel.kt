@@ -56,7 +56,7 @@ abstract class McvmModel(config: McvmConfig = McvmConfig()) : McvmMemory(config)
      *   [DefinitionError.ANCHOR_OUT_OF_RANGE]・[DefinitionError.INVALID_HANDLER]・[DefinitionError.MISSING_PROCESS]）（要件 10.3）。
      */
     fun confirm() {
-        if (isConfirmed) throw IllegalStateException("MCrafty VM is already confirmed: confirm() can be called only once")
+        if (isConfirmed) throw McvmPhaseException("MCrafty VM is already confirmed: confirm() can be called only once")
         Confirmer.confirm(this, allFunctions)
         isConfirmed = true
     }
@@ -68,7 +68,7 @@ abstract class McvmModel(config: McvmConfig = McvmConfig()) : McvmMemory(config)
      * 登録フェーズの正常な経路で操作名の文字列を作らないよう、インライン化し、[operation] は違反時にだけ評価する。
      */
     internal inline fun requireRegistration(operation: () -> String) {
-        if (isConfirmed) throw IllegalStateException("MCrafty VM is already confirmed: ${operation()} is not allowed")
+        if (isConfirmed) throw McvmPhaseException("MCrafty VM is already confirmed: ${operation()} is not allowed")
     }
 
     /**
@@ -77,7 +77,7 @@ abstract class McvmModel(config: McvmConfig = McvmConfig()) : McvmMemory(config)
      * 確定後専用の読み取りの先頭で呼ぶ。確定済みなら確保を行わない（要件 14.1）。
      */
     internal fun requireConfirmed(operation: String) {
-        if (!isConfirmed) throw IllegalStateException("MCrafty VM is not confirmed yet: $operation")
+        if (!isConfirmed) throw McvmPhaseException("MCrafty VM is not confirmed yet: $operation")
     }
 
     /** 検査を通過した関数を、確定の対象として作成順に記録する。 */

@@ -13,6 +13,7 @@ import net.minecraft.commands.execution.TraceCallbacks
 import net.minecraft.resources.Identifier
 import net.minecraft.util.profiling.Profiler
 import net.minecraft.world.level.gamerules.GameRules
+import net.waclap.mcvm.interpreter.CommandFailureKind
 import net.waclap.mcvm.interpreter.McvmCommandException
 
 /**
@@ -99,6 +100,7 @@ internal object MinecraftCommandRunner : McvmSourceRunner<CommandSourceStack> {
      *
      * 解析エラーは文脈に表示せず、Minecraft のメッセージを持つ [McvmCommandException] にする。
      * 固定コマンドの通常の解析（[MinecraftFixedCommandParsing.parse]）もこれを使うため、失敗のメッセージは同じになる。
+     * どちらの失敗にも、実行前の拒否を示す内部の区別（[CommandFailureKind.REJECTED]）を付ける。
      *
      * @param source 解析に使う文脈。
      * @param command 解析するコマンド文字列。
@@ -110,11 +112,11 @@ internal object MinecraftCommandRunner : McvmSourceRunner<CommandSourceStack> {
         try {
             Commands.validateParseResults(parse)
         } catch (e: CommandSyntaxException) {
-            throw McvmCommandException.lightweight(e.message ?: command, e)
+            throw McvmCommandException.lightweight(e.message ?: command, e, CommandFailureKind.REJECTED)
         }
         val context = parse.context.build(command)
         val chain = ContextChain.tryFlatten(context).orElse(null)
-            ?: throw McvmCommandException.lightweight("unknown command: $command")
+            ?: throw McvmCommandException.lightweight("unknown command: $command", kind = CommandFailureKind.REJECTED)
         return ParsedCommand(chain, context)
     }
 

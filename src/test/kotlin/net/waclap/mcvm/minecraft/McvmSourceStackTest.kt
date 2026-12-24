@@ -10,6 +10,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import net.waclap.mcvm.interpreter.CommandFailureKind
 import net.waclap.mcvm.interpreter.McvmCommandException
 import net.waclap.mcvm.interpreter.McvmInstructionLimitException
 import net.waclap.mcvm.interpreter.McvmRuntimeException
@@ -486,5 +487,124 @@ class McvmSourceStackTest {
         assertEquals(1, stack.size)
         // 深さが 0 に戻っているので、従来の実行もできる
         assertEquals(1, stack.executeFromVm("say hi", fixed = false))
+    }
+
+    // --- 失敗の内部の区別 ---
+
+    /** [executeFromVm][McvmSourceStack.executeFromVm] が送出したコマンド失敗を返す。 */
+    private fun McvmSourceStack<String>.failureFromVm(command: String, fixed: Boolean): McvmCommandException =
+        assertFailsWith<McvmCommandException> { executeFromVm(command, fixed) }
+
+    /** 文脈が無いときの失敗は、固定かどうかによらず「実行前に拒否」になる。 */
+    @Test
+    fun `a missing source is reported as rejected`() {
+        for (fixed in listOf(false, true)) {
+            val error = McvmSourceStack(RecordingRunner()).failureFromVm("/say hi", fixed)
+
+            assertEquals("no command source: /say hi", error.message)
+            assertEquals(CommandFailureKind.REJECTED, error.kind)
+        }
+    }
+
+    /** 入れ子の超過は、固定かどうかによらず「実行前に拒否」になる。 */
+    @Test
+    fun `exceeding the nesting limit is reported as rejected`() {
+        for (fixed in listOf(false, true)) {
+            val runner = RecordingRunner()
+            val stack = McvmSourceStack(runner, maxNesting = 0).apply { push("player") }
+
+            val error = stack.failureFromVm("/say hi", fixed)
+
+            assertEquals("command nesting too deep (0): say hi", error.message)
+            assertEquals(CommandFailureKind.REJECTED, error.kind)
+            assertEquals(emptyList(), runner.calls)
+        }
+    }
+
+    /** 処理から出た例外を包んだ失敗は「包んだもの」になり、元の例外を原因に持つ。 */
+    @Test
+    fun `a wrapped exception is reported as wrapped with the original cause`() {
+        for (fixed in listOf(false, true)) {
+            val original = IOException("disk error")
+
+            val error = stackThrowing(original).failureFromVm("save-all", fixed)
+
+            assertEquals("command failed: disk error: save-all", error.message)
+            assertEquals(CommandFailureKind.WRAPPED, error.kind)
+            assertSame(original, error.cause)
+        }
+    }
+
+    /** 実行契約が付けた区別は変えず、同じ例外のまま届ける。 */
+    @Test
+    fun `the kind given by the runner is kept`() {
+        for (fixed in listOf(false, true)) {
+            for (kind in CommandFailureKind.entries) {
+                val original = McvmCommandException.lightweight("failure", IOException("x"), kind)
+
+                val error = stackThrowing(original).failureFromVm("foo", fixed)
+
+                assertSame(original, error)
+                assertEquals(kind, error.kind)
+            }
+        }
+    }
+
+    /** 公開の execute が送出する失敗では、区別が既定値に戻り、メッセージと原因は残る。 */
+    @Test
+    fun `public execute resets the kind to failed`() {
+        val noSource = assertFailsWith<McvmCommandException> { McvmSourceStack(RecordingRunner()).execute("say hi") }
+        assertEquals("no command source: say hi", noSource.message)
+        assertEquals(CommandFailureKind.FAILED, noSource.kind)
+
+        val tooDeep = assertFailsWith<McvmCommandException> {
+            McvmSourceStack(RecordingRunner(), maxNesting = 0).apply { push("player") }.execute("say hi")
+        }
+        assertEquals("command nesting too deep (0): say hi", tooDeep.message)
+        assertEquals(CommandFailureKind.FAILED, tooDeep.kind)
+
+        val original = IOException("disk error")
+        val wrapped = assertFailsWith<McvmCommandException> { stackThrowing(original).execute("save-all") }
+        assertEquals("command failed: disk error: save-all", wrapped.message)
+        assertSame(original, wrapped.cause)
+        assertEquals(CommandFailureKind.FAILED, wrapped.kind)
+
+        val rejected = McvmCommandException.lightweight("unknown command: foo", kind = CommandFailureKind.REJECTED)
+        val parseFailure = assertFailsWith<McvmCommandException> { stackThrowing(rejected).execute("foo") }
+        assertEquals("unknown command: foo", parseFailure.message)
+        assertEquals(CommandFailureKind.FAILED, parseFailure.kind)
+    }
+
+    /** コマンドの処理が公開の execute から受け取った拒否は、外側のコマンドにとっては既定値の失敗のまま届く。 */
+    @Test
+    fun `a rejection from a nested public execute reaches the outer command as failed`() {
+        lateinit var stack: McvmSourceStack<String>
+        stack = McvmSourceStack({ _, command -> stack.execute(command) }, maxNesting = 1)
+        stack.push("player")
+
+        val error = stack.failureFromVm("function a:loop", fixed = false)
+
+        assertEquals("command nesting too deep (1): function a:loop", error.message)
+        assertEquals(CommandFailureKind.FAILED, error.kind)
+    }
+
+    /** 修飾の展開の失敗には区別を付けず、既定値のままにする。 */
+    @Test
+    fun `expansion failures keep the default kind`() {
+        val noSource = assertFailsWith<McvmCommandException> {
+            McvmSourceStack(RecordingRunner()).expandFromVm("as @a", fixed = false)
+        }
+        assertEquals("no command source: as @a", noSource.message)
+        assertEquals(CommandFailureKind.FAILED, noSource.kind)
+
+        val original = IOException("disk error")
+        val expanding = object : McvmSourceStack<String>(RecordingRunner()) {
+            override fun expandSource(source: String, modifiers: String, fixed: Boolean): List<String> = throw original
+        }
+        expanding.push("player")
+        val wrapped = assertFailsWith<McvmCommandException> { expanding.expandFromVm("as @a", fixed = false) }
+        assertEquals("command failed: disk error: as @a", wrapped.message)
+        assertSame(original, wrapped.cause)
+        assertEquals(CommandFailureKind.FAILED, wrapped.kind)
     }
 }

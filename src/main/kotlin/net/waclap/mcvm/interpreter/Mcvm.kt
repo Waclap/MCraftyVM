@@ -15,6 +15,7 @@ import net.waclap.mcvm.model.McvmFunction
 import net.waclap.mcvm.model.McvmInstance
 import net.waclap.mcvm.model.McvmModel
 import net.waclap.mcvm.model.McvmModelException
+import net.waclap.mcvm.model.McvmPhaseException
 import net.waclap.mcvm.model.MethodSignature
 import net.waclap.mcvm.model.NativeFunction
 
@@ -259,7 +260,7 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
      * 確定後の正常な経路で操作名の文字列を作らないよう、インライン化し、[operation] は失敗時にだけ評価する。
      */
     private inline fun checkConfirmed(operation: () -> String) {
-        check(isConfirmed) { "MCrafty VM is not confirmed yet: ${operation()}" }
+        if (!isConfirmed) throw McvmPhaseException("MCrafty VM is not confirmed yet: ${operation()}")
     }
 
     /** [text] を解析する。不正なら定義エラーを原因とする [McvmRuntimeException]（`exception` は null。要件 17.6）。 */
@@ -410,8 +411,11 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
         }
     }
 
-    /** 活性化の入口の source スタック [entrySources] が途中で置き換えられていれば、現在のもの。そうでなければ null。 */
-    private fun replacedSources(entrySources: VmSourceStack?): VmSourceStack? =
+    /**
+     * 記録しておいた source スタック [entrySources]（活性化の入口、または保護つきのコマンドの実行の直前のもの）が
+     * 途中で置き換えられていれば、現在のもの。そうでなければ null。
+     */
+    internal fun replacedSources(entrySources: VmSourceStack?): VmSourceStack? =
         sourceStack.takeIf { it !== entrySources }
 
     /**

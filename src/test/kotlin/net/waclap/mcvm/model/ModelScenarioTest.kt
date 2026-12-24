@@ -220,7 +220,7 @@ class ModelScenarioTest {
     private val allowed = setOf(
         McvmDefinitionException::class,
         McvmModelException::class,
-        IllegalStateException::class,
+        McvmPhaseException::class,
         McvmMemoryException::class,
     )
 
@@ -294,7 +294,7 @@ class ModelScenarioTest {
         s.vm.confirm()
 
         val violation = assertOnlyModelExceptions("confirm twice") { s.vm.confirm() }
-        assertSame(IllegalStateException::class, violation::class)
+        assertSame(McvmPhaseException::class, violation::class)
         assertFalse(violation is McvmDefinitionException)
         assertFalse(violation is McvmModelException)
     }

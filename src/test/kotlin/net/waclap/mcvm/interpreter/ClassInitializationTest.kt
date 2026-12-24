@@ -393,4 +393,23 @@ class ClassInitializationTest {
         assertEquals(emptyList(), log)
         limited.assertDepths()
     }
+
+    // ---- フェーズに合わない操作 ----
+
+    @Test
+    fun `a phase violation in an initializer keeps the public type name in the message`() {
+        val a = vm.createClass("test.A")
+        a.createNativeClassInitializer().setProcess { vm.createClass("test.Late") }
+        kit.native("f()", owner = a) { log += "test.A.f" }
+        vm.confirm()
+        val e = assertFailsWith<McvmRuntimeException> { a("f()") }
+        kit.assertBuiltin(
+            e,
+            BuiltinExceptionKind.CLASS_INIT,
+            "java.lang.IllegalStateException: MCrafty VM is already confirmed: createClass(test.Late) is not allowed",
+        )
+        assertSame(ClassInitState.FAILED, a.initState)
+        assertEquals(emptyList(), log)
+        kit.assertDepths()
+    }
 }

@@ -55,9 +55,9 @@ class InstructionSetTest {
             .associate { it.name to it.getInt(null) }
 
     @Test
-    fun `instruction table has 246 contiguous opcodes from 0x00 to 0xF5`() {
-        assertEquals(246, tableEntries.size)
-        assertEquals((0x00..0xF5).toList(), tableEntries.map { it.opcode })
+    fun `instruction table has 251 contiguous opcodes from 0x00 to 0xFA`() {
+        assertEquals(251, tableEntries.size)
+        assertEquals((0x00..0xFA).toList(), tableEntries.map { it.opcode })
         assertEquals(tableEntries.size, tableEntries.map { it.name }.toSet().size, "命令名が重複している")
     }
 
@@ -65,7 +65,7 @@ class InstructionSetTest {
     fun `constants match documented names and opcodes without gaps`() {
         val expected = tableEntries.associate { it.name.uppercase() to it.opcode }
         assertEquals(expected, declaredOpcodeConstants())
-        assertEquals(246, McvmPrimitiveInstructions.COUNT)
+        assertEquals(251, McvmPrimitiveInstructions.COUNT)
     }
 
     @Test
@@ -89,6 +89,11 @@ class InstructionSetTest {
         assertEquals(0xF3, McvmPrimitiveInstructions.SRC_WITHD)
         assertEquals(0xF4, McvmPrimitiveInstructions.SRC_NEXT)
         assertEquals(0xF5, McvmPrimitiveInstructions.SRC_POP)
+        assertEquals(0xF6, McvmPrimitiveInstructions.SRUN)
+        assertEquals(0xF7, McvmPrimitiveInstructions.SEVAL)
+        assertEquals(0xF8, McvmPrimitiveInstructions.SRUND)
+        assertEquals(0xF9, McvmPrimitiveInstructions.SEVALD)
+        assertEquals(0xFA, McvmPrimitiveInstructions.SRUNALL)
     }
 
     @Test
@@ -126,14 +131,20 @@ class InstructionSetTest {
         assertEquals(OperandFormat.INDEX, McvmInstructionSet.formatOf(McvmPrimitiveInstructions.SRC_WITHD))
         assertEquals(OperandFormat.INDEX, McvmInstructionSet.formatOf(McvmPrimitiveInstructions.SRC_NEXT))
         assertEquals(OperandFormat.NONE, McvmInstructionSet.formatOf(McvmPrimitiveInstructions.SRC_POP))
+        assertEquals(OperandFormat.NONE, McvmInstructionSet.formatOf(McvmPrimitiveInstructions.SRUN))
+        assertEquals(OperandFormat.NONE, McvmInstructionSet.formatOf(McvmPrimitiveInstructions.SEVAL))
+        assertEquals(OperandFormat.INDEX, McvmInstructionSet.formatOf(McvmPrimitiveInstructions.SRUND))
+        assertEquals(OperandFormat.INDEX, McvmInstructionSet.formatOf(McvmPrimitiveInstructions.SEVALD))
+        assertEquals(OperandFormat.INDEX, McvmInstructionSet.formatOf(McvmPrimitiveInstructions.SRUNALL))
+        assertEquals("srunall", McvmInstructionSet.nameOf(McvmPrimitiveInstructions.SRUNALL))
         assertEquals("src_withd", McvmInstructionSet.nameOf(McvmPrimitiveInstructions.SRC_WITHD))
         assertEquals("try", McvmInstructionSet.nameOf(McvmPrimitiveInstructions.TRY))
         assertEquals("tryend", McvmInstructionSet.nameOf(McvmPrimitiveInstructions.TRYEND))
     }
 
     @Test
-    fun `opcodes 0xF6 to 0xFF are undefined`() {
-        for (opcode in 0xF6..0xFF) {
+    fun `opcodes 0xFB to 0xFF are undefined`() {
+        for (opcode in 0xFB..0xFF) {
             assertFalse(McvmInstructionSet.isDefined(opcode), "0x%02X".format(opcode))
             assertFailsWith<IllegalArgumentException> { McvmInstructionSet.nameOf(opcode) }
             assertFailsWith<IllegalArgumentException> { McvmInstructionSet.formatOf(opcode) }
