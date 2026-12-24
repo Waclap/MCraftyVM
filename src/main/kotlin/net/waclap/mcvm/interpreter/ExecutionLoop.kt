@@ -15,7 +15,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  *
  * 呼び出し前に活性化が入口フレームを作り、[entryDepth] にそのネスト数を渡す。
  * 1 命令の手順は、命令の先頭位置 `instrStart` の記録 → 命令数の計数（要件 16.1, 16.2）→ コード末尾の検査（要件 11.13）→
- * opcode の取り出し → 246 個の定数と未定義（要件 2.3）を持つ第 1 段の `when`。
+ * opcode の取り出し → 251 個の定数と未定義（要件 2.3）を持つ第 1 段の `when`。
  * 分岐・呼び出し・復帰・例外が無ければ、オペランドの直後の命令へ進む（要件 2.2）。
  *
  * フレームの関数定義・コード・Long / 文字列プール・アンカーテーブルは、確定後のみの読み出しのたびにフェーズの確認が入るため、
@@ -202,9 +202,9 @@ internal fun Mcvm.runLoop(entryDepth: Int) {
                     I.TCMP,
                     -> execString(op, image, instrStart)
 
-                    I.RUN, I.EVAL -> execCommand(op, 0, image, instrStart)
+                    I.RUN, I.EVAL, I.SRUN, I.SEVAL -> execCommand(op, 0, image, instrStart)
 
-                    I.RUND, I.EVALD, I.RUNALL -> {
+                    I.RUND, I.EVALD, I.RUNALL, I.SRUND, I.SEVALD, I.SRUNALL -> {
                         val index = readIndex(code, pc, image, instrStart) { pc += it }
                         execCommand(op, index, image, instrStart)
                     }

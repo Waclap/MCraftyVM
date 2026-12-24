@@ -20,7 +20,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
 private typealias Sample = BytecodeTestKit.() -> Unit
 
 /**
- * 全 246 opcode の網羅テスト（要件 19.1, 20.3）。
+ * 全 251 opcode の網羅テスト（要件 19.1, 20.3）。
  *
  * opcode → 最小のサンプルプログラムと期待結果の表（[samples]）を全件実行し、表が定義済みの opcode
  * （[McvmInstructionSet] の定義と [McvmPrimitiveInstructions] の定数）をすべて含むことを検査する。
@@ -32,10 +32,10 @@ class OpcodeCoverageTest {
     // ---- 網羅の検査（要件 19.1, 20.3） ----
 
     @Test
-    fun `defined opcodes are exactly the 246 constants of the primitive instructions`() {
-        assertEquals(246, definedOpcodes.size)
+    fun `defined opcodes are exactly the 251 constants of the primitive instructions`() {
+        assertEquals(251, definedOpcodes.size)
         assertEquals(definedOpcodes.size, I.COUNT)
-        assertEquals((0x00..0xF5).toList(), definedOpcodes)
+        assertEquals((0x00..0xFA).toList(), definedOpcodes)
         assertEquals(definedOpcodes, declaredOpcodes)
     }
 
@@ -43,7 +43,7 @@ class OpcodeCoverageTest {
     fun `the sample table covers every defined opcode and nothing else`() {
         assertEquals(emptyList(), missingOpcodes(samples.keys), "見本の無い opcode")
         assertEquals(emptyList(), samples.keys.filterNot(McvmInstructionSet::isDefined), "未定義の opcode の見本")
-        assertEquals(246, samples.size)
+        assertEquals(251, samples.size)
     }
 
     @Test
@@ -128,7 +128,7 @@ class OpcodeCoverageTest {
         fun missingOpcodes(covered: Set<Int>): List<String> =
             (definedOpcodes + declaredOpcodes).distinct().sorted().filterNot(covered::contains).map(McvmInstructionSet::nameOf)
 
-        /** opcode → 最小のサンプルプログラムと期待結果（全 246 個）。 */
+        /** opcode → 最小のサンプルプログラムと期待結果（全 251 個）。 */
         val samples: Map<Int, Sample> = SampleTable().apply {
             constantsAndHolders()
             conversions()
@@ -140,6 +140,7 @@ class OpcodeCoverageTest {
             objectsAndCalls()
             strings()
             commandsAndExceptions()
+            safeCommands()
             sources()
         }.entries
     }
@@ -706,6 +707,54 @@ private fun BytecodeTestKit.installSources(): FakeVmSourceStack = FakeVmSourceSt
     it.push("server")
     it.expansions["as @a"] = listOf("alice")
     vm.installCommandExecutor(RecordingCommandExecutor(), { _, _ -> 0 }, it)
+}
+
+/** 失敗を保護するコマンド命令。どれも、失敗しても次の命令へ進む。 */
+private fun SampleTable.safeCommands() {
+    this[I.SRUN] = {
+        val commands = installFailingExecutor()
+        exec { constText("say a"); append(I.SRUN) }
+        commands shouldBe listOf("say a")
+    }
+    this[I.SEVAL] = {
+        val commands = installFailingExecutor()
+        exec { constText("ok"); append(I.SEVAL); constText("data get"); append(I.SEVAL) }
+        commands shouldBe listOf("ok", "data get")
+        popInts() shouldBe listOf(42, 0)
+    }
+    this[I.SRUND] = {
+        val commands = installFailingExecutor()
+        exec {
+            addStringPool("x")
+            op(I.SRUND, addStringPool("say pool"))
+        }
+        commands shouldBe listOf("say pool")
+    }
+    this[I.SEVALD] = {
+        val commands = installFailingExecutor()
+        exec {
+            op(I.SEVALD, addStringPool("ok"))
+            op(I.SEVALD, addStringPool("data get"))
+        }
+        commands shouldBe listOf("ok", "data get")
+        popInts() shouldBe listOf(42, 0)
+    }
+    this[I.SRUNALL] = {
+        val commands = installFailingExecutor()
+        exec {
+            addCommandArray("unused")
+            op(I.SRUNALL, addCommandArray("say 1", "ok", "say 3"))
+        }
+        commands shouldBe listOf("say 1", "ok", "say 3")
+    }
+}
+
+/** `ok` だけが 42 を返し、ほかのコマンドは失敗する実行器を設定し、実行されたコマンドの記録を返す。 */
+private fun BytecodeTestKit.installFailingExecutor(): List<String> = ArrayList<String>().also { commands ->
+    vm.commandExecutor = McvmCommandExecutor {
+        commands += it
+        if (it == "ok") 42 else throw McvmCommandException("failed: $it")
+    }
 }
 
 /** コマンド・例外・try（要件 13.3–13.7, 14.1, 14.4, 14.5, 14.13）。 */

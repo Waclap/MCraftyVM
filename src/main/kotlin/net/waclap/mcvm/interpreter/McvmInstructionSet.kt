@@ -264,6 +264,11 @@ object McvmInstructionSet {
         define(I.SRC_WITHD, "src_withd", OperandFormat.INDEX)
         define(I.SRC_NEXT, "src_next", OperandFormat.INDEX)
         define(I.SRC_POP, "src_pop", OperandFormat.NONE)
+        define(I.SRUN, "srun", OperandFormat.NONE)
+        define(I.SEVAL, "seval", OperandFormat.NONE)
+        define(I.SRUND, "srund", OperandFormat.INDEX)
+        define(I.SEVALD, "sevald", OperandFormat.INDEX)
+        define(I.SRUNALL, "srunall", OperandFormat.INDEX)
     }
 
     /** [opcode] に命令名 [name] と形式 [format] を登録する。初期化時のみ呼ぶ。 */
@@ -273,7 +278,7 @@ object McvmInstructionSet {
         formats[opcode] = format
     }
 
-    /** [opcode] が定義済み（0x00〜0xF5）なら true。バイトの範囲外の値は未定義として false を返す。 */
+    /** [opcode] が定義済み（0x00〜0xFA）なら true。バイトの範囲外の値は未定義として false を返す。 */
     fun isDefined(opcode: Int): Boolean = opcode in 0 until TABLE_SIZE && names[opcode] != null
 
     /**

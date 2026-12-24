@@ -49,7 +49,7 @@ class ExecutionLoopTest {
 
     @Test
     fun `undefined opcodes are invalid code at the instruction start`() {
-        for (op in 0xF6..0xFF) {
+        for (op in 0xFB..0xFF) {
             val kit = BytecodeTestKit()
             val fn = kit.function { append(op) }
             val e = kit.runFailing()

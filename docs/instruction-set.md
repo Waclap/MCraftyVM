@@ -373,6 +373,11 @@ Minecraft のコマンドを実行します（[Minecraft との連携](minecraft
 | 0xD4   | `rund`   | `$0`       | `execute(tP[$0]);`                             |
 | 0xD5   | `evald`  | `$0`       | `push_i(execute(tP[$0]));`                     |
 | 0xD6   | `runall` | `$0`       | `for (cmd in commandArrays[$0]) execute(cmd);` |
+| 0xF6   | `srun`   |            | `execute(pop_t());`（実行時に失敗しても次へ進む） |
+| 0xF7   | `seval`  |            | `push_i(execute(pop_t()));`（実行時に失敗したら `0` を積む） |
+| 0xF8   | `srund`  | `$0`       | `execute(tP[$0]);`（実行時に失敗しても次へ進む） |
+| 0xF9   | `sevald` | `$0`       | `push_i(execute(tP[$0]));`（実行時に失敗したら `0` を積む） |
+| 0xFA   | `srunall` | `$0`      | `for (cmd in commandArrays[$0]) execute(cmd);`（実行時に失敗しても残りを続ける） |
 
 ## source の反復
 
