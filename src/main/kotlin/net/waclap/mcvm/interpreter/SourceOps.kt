@@ -52,13 +52,13 @@ internal fun Mcvm.advanceSource(function: FrameImage, instrStart: Int): Boolean 
 internal fun Mcvm.popSourceIteration(function: FrameImage, instrStart: Int) =
     requireIteration(I.SRC_POP, function, instrStart).popIteration()
 
-/** `src_next` / `src_pop` が対象にする反復要素の下限の深さ。これより上の反復要素だけを扱う。 */
-private const val ITERATION_BASE = 0
-
-/** 一番上が反復要素の source スタックを返す。そうでなければ、命令 [op] の名前を含む不正コードを投げる（要件 3.9, 4.2）。 */
+/**
+ * 一番上が、今の活性化の入口の深さ（[Mcvm.sourceBase]）より上の反復要素なら、その source スタックを返す。
+ * そうでなければ、命令 [op] の名前を含む不正コードを投げる（要件 3.9, 4.2, 6.6）。
+ */
 private fun Mcvm.requireIteration(op: Int, function: FrameImage, instrStart: Int): VmSourceStack {
     val sources = sourceStack
-    if (sources != null && sources.hasIterationAbove(ITERATION_BASE)) return sources
+    if (sources != null && sources.hasIterationAbove(sourceBase)) return sources
     val message = "${McvmInstructionSet.nameOf(op)} without a source iteration on top of the source stack"
     throw VmThrow(newException(BuiltinExceptionKind.INVALID_CODE, message, function, instrStart))
 }

@@ -22,6 +22,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  *
  * - 値を作らない命令（算術・分岐・ホルダー・フィールド命令と `try` / `tryend`）のループの確保量が 0。
  * - `src_next` による source の切り替えのくり返しの確保量が 0（vm-source-instructions 要件 3.10）。
+ * - source スタックを設置した VM での `try` / `tryend` のくり返しの確保量が 0（同 要件 5.7）。
  * - バイトコード内の `fun` / `method` による通常関数の呼び出し 1 回あたりの確保がフレーム 1 個（[MAX_FRAME_BYTES] 以内）。
  * - Kotlin からの入口の呼び出し 1 回あたりの確保も、入口の関数のフレーム 1 個だけ（ネイティブ関数ならフレームも作らず 0）。
  *
@@ -147,6 +148,41 @@ class InterpreterAllocationTest {
             loopBytes <= expandBytes + ZERO_TOLERANCE,
             "loop: $loopBytes bytes, expansion only: $expandBytes bytes for $LOOP_COUNT iterations",
         )
+    }
+
+    @Test
+    fun `a loop of try with a source stack does not allocate`() {
+        val kit = BytecodeTestKit(Mcvm.create(maxInstruction = Int.MAX_VALUE))
+        val sources = FakeVmSourceStack().apply {
+            recording = false
+            push("server")
+        }
+        kit.vm.installCommandExecutor(RecordingCommandExecutor(), { _, _ -> 0 }, sources)
+        kit.function("loop(I)") {
+            repeat(2) {
+                val anchor = createAnchor()
+                placeAnchor(anchor)
+                addExceptionHandler(anchor, anchor, anchor)
+            }
+            val loop = createAnchor()
+            val end = createAnchor()
+            placeAnchor(loop)
+            append(I.DUP_I, I.SETF)
+            op(I.JEL, end)
+            op(I.TRY, 0); op(I.TRY, 1); op(I.TRYEND, 1); op(I.TRY, 0)
+            append(I.PUSH_1, 1, I.ISUB)
+            op(I.JMP, loop)
+            placeAnchor(end)
+            append(I.DROP_I, I.RET)
+        }
+        kit.confirm()
+        val bytes = AllocationMeter.allocatedBytes(iterations = 1, warmup = LOOP_WARMUP) {
+            kit.vm.pushInt(LOOP_COUNT)
+            kit.testClass("loop(I)")
+        }
+        kit.assertDepths()
+        assertEquals(1, sources.depth)
+        assertTrue(bytes <= ZERO_TOLERANCE, "allocated $bytes bytes for $LOOP_COUNT iterations")
     }
 
     // ---- 通常関数の呼び出し（要件 2.8, 11.7） ----
