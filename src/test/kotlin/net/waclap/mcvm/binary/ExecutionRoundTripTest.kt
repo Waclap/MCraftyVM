@@ -10,6 +10,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import net.waclap.mcvm.interpreter.BuiltinExceptionKind
+import net.waclap.mcvm.interpreter.CommandFailureKind
 import net.waclap.mcvm.interpreter.FakeVmSourceStack
 import net.waclap.mcvm.interpreter.Mcvm
 import net.waclap.mcvm.interpreter.McvmCommandException
@@ -32,6 +33,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  * 新しい [Mcvm] に同じネイティブ処理を結び付けて読み込み・確定し、同じ引数で呼んだときの型別スタックの値と
  * 実行時例外の有無（例外クラス名）が書き出し元と一致することを確かめる。
  * source を切り替える命令（vm-source-instructions 要件 6.10）は、コマンドを実行した source の並びも比べる。
+ * 失敗を保護するコマンド命令は、成功・保護した失敗・保護しない失敗のそれぞれで、実行したコマンドの並びも比べる。
  *
  * このファイルだけが `net.waclap.mcvm.interpreter` に依存する（テスト時のみの依存）。
  */
@@ -205,6 +207,36 @@ class ExecutionRoundTripTest {
         }
     }
 
+    // ---- 失敗を保護するコマンド命令 ----
+
+    @Test
+    fun `functions with safe command instructions behave the same in both VMs`() {
+        val trip = RoundTrip(build = ::buildSafeClasses)
+        val dynamic = listOf("seval" to false, "srun" to false)
+        val single = dynamic + listOf("srund" to true, "sevald" to true)
+        val all = single + listOf("all-1" to true, "all-2" to true, "all-3" to true)
+        val commandFailure = expect(failure = BuiltinExceptionKind.COMMAND.className)
+        val cases = listOf(
+            SafeCase("success", expect(ints = listOf(11, 22)), all),
+            // 保護した失敗では、結果を積む命令だけが 0 を積み、残りの命令とコマンドを続ける
+            SafeCase("every command fails", expect(ints = listOf(0, 0)), all, failing = all.map { it.first }.toSet()),
+            SafeCase("srunall continues", expect(ints = listOf(11, 22)), all, failing = setOf("all-2")),
+            // 保護しない失敗は例外になり、残りを実行しない
+            SafeCase("srunall stops", commandFailure, all.dropLast(1), rejected = setOf("all-2")),
+            SafeCase("srun is rejected", commandFailure, dynamic, rejected = setOf("srun")),
+        )
+
+        for (case in cases) {
+            val (fromSource, sourceCommands) = trip.source.observeSafe(case)
+            val (fromLoaded, loadedCommands) = trip.loaded.observeSafe(case)
+            assertEquals(case.expected, fromSource, "source: ${case.label}")
+            assertEquals(case.commands, sourceCommands, "source: ${case.label}")
+            assertEquals(fromSource, fromLoaded, "loaded: ${case.label}")
+            assertEquals(sourceCommands, loadedCommands, "loaded: ${case.label}")
+            assertEquals(trip.source.instructionCount, trip.loaded.instructionCount, "instructions: ${case.label}")
+        }
+    }
+
     // ---- 明示しない書き出しの扱い ----
 
     @Test
@@ -238,6 +270,21 @@ class ExecutionRoundTripTest {
         val modifiers: String,
         val expected: Outcome,
         val commands: List<String>,
+    )
+
+    /**
+     * 失敗を保護するコマンド命令の関数の 1 回の呼び出しの確認内容。
+     *
+     * @property commands 実行するコマンドと、固定の文字列かどうかの組（実行順）。
+     * @property failing 実行の失敗（保護する）にするコマンド。
+     * @property rejected 実行前の拒否（保護しない）にするコマンド。
+     */
+    private class SafeCase(
+        val label: String,
+        val expected: Outcome,
+        val commands: List<Pair<String, Boolean>>,
+        val failing: Set<String> = emptySet(),
+        val rejected: Set<String> = emptySet(),
     )
 
     /**
@@ -289,6 +336,7 @@ class ExecutionRoundTripTest {
         const val NATIVE_INIT = "rt.NativeInit"
         const val BAD_INIT = "rt.BadInit"
         const val SOURCES = "rt.Sources"
+        const val SAFE = "rt.Safe"
 
         /** 修飾文字列ごとの展開の結果。`bad` は登録しない（展開に失敗する）。 */
         val EXPANSIONS = mapOf(
@@ -304,6 +352,9 @@ class ExecutionRoundTripTest {
 
         /** 0 以外を返すコマンドの結果。 */
         val COMMAND_RESULTS = mapOf("at-1:inner" to 5, "bob:stop" to 1)
+
+        /** 失敗を保護するコマンド命令のうち、結果を積む命令のコマンドの結果。 */
+        val SAFE_RESULTS = mapOf("seval" to 11, "sevald" to 22)
 
         /** テストで作成するクラスの名前（作成順）。 */
         val CLASS_NAMES = listOf(MAIN, SHAPE, SQUARE, OOPS, NORMAL_INIT, NATIVE_INIT, BAD_INIT)
@@ -350,6 +401,25 @@ class ExecutionRoundTripTest {
                 e.exceptionClassName ?: "<no exception object: ${e.message}>"
             }
             return Outcome(StackType.entries.map { drain(it) }, failure)
+        }
+
+        /** [case] のとおりに失敗する実行器を設定して `rt.Safe` の関数を呼び、結果と、実行したコマンドの並びを返す。 */
+        fun Mcvm.observeSafe(case: SafeCase): Pair<Outcome, List<Pair<String, Boolean>>> {
+            val commands = ArrayList<Pair<String, Boolean>>()
+            installCommandExecutor({ error("the route must be used") }, { command, fixed ->
+                commands += command to fixed
+                when (command) {
+                    in case.failing -> {
+                        pushInt(99) // 保護したときに取り除かれる値
+                        throw McvmCommandException("failed: $command")
+                    }
+                    in case.rejected ->
+                        throw McvmCommandException.lightweight("rejected: $command", kind = CommandFailureKind.REJECTED)
+                    else -> SAFE_RESULTS[command] ?: 0
+                }
+            })
+            val outcome = outcome(SAFE, "safe(T;T)I;I") { pushString("srun"); pushString("seval") }
+            return outcome to commands
         }
 
         /** [type] のスタックの値をすべて取り出し、底から順の比較できる値の一覧にする。 */
@@ -487,6 +557,25 @@ class ExecutionRoundTripTest {
                 append(I.RET)
             }
             return listOf(sources)
+        }
+
+        /**
+         * 失敗を保護する 5 命令を含むクラスを [vm] に登録する。
+         *
+         * `safe(T;T)I;I` は、引数を `seval`・`srun` の順に取り出して実行し、続けて固定のコマンドを実行する。
+         * 戻り値は `seval` と `sevald` の結果。
+         */
+        fun buildSafeClasses(vm: Mcvm): List<McvmClass> {
+            val safe = vm.createClass(SAFE)
+            safe.createNormalFun("safe(T;T)I;I").apply {
+                addCommandArray("unused")
+                append(I.SEVAL, I.SRUN)
+                command(I.SRUND, "srund")
+                command(I.SEVALD, "sevald")
+                op(I.SRUNALL, addCommandArray("all-1", "all-2", "all-3"))
+                append(I.RET)
+            }
+            return listOf(safe)
         }
 
         /**
