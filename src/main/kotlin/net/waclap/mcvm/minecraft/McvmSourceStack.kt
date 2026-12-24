@@ -3,6 +3,7 @@
 
 package net.waclap.mcvm.minecraft
 
+import net.waclap.mcvm.interpreter.CommandFailureKind
 import net.waclap.mcvm.interpreter.McvmCommandException
 import net.waclap.mcvm.interpreter.McvmCommandExecutor
 import net.waclap.mcvm.interpreter.McvmInstructionLimitException
@@ -131,36 +132,46 @@ open class McvmSourceStack<S : Any>(
      * [fixed] が true（`rund` / `evald` / `runall` の固定の文字列）なら [runFixed] を、false なら [runner] を呼ぶ
      * （vm-command-parse-cache 要件 2.2）。文脈が無い・入れ子の上限・例外の分類・`/` の除去の規則は [fixed] によらず同じ。
      *
+     * 送出する [McvmCommandException] には、内部の区別（[McvmCommandException.kind]）を付ける。
+     * 文脈が無い・入れ子の超過は [CommandFailureKind.REJECTED]、処理から出た例外を包んだものは
+     * [CommandFailureKind.WRAPPED] にする。[execute] から出るときは [CommandFailureKind.FAILED] に戻る。
+     *
      * @param command 実行するコマンド文字列。
      * @param fixed 命令に埋め込まれた固定の文字列かどうか。
      * @return コマンドの実行結果。
      */
     internal fun executeFromVm(command: String, fixed: Boolean): Int {
-        val source = peek() ?: throw McvmCommandException.lightweight("no command source: $command")
+        val source = peek() ?: throw rejected("no command source: $command")
         val normalized = command.removePrefix("/")
         if (nesting >= maxNesting) {
-            throw McvmCommandException.lightweight("command nesting too deep ($maxNesting): $normalized")
+            throw rejected("command nesting too deep ($maxNesting): $normalized")
         }
         nesting++
         try {
             return if (fixed) runFixed(source, normalized) else runner.run(source, normalized)
         } catch (e: Exception) {
-            throw commandFailure(e, normalized)
+            throw commandFailure(e, normalized, CommandFailureKind.WRAPPED)
         } finally {
             nesting--
         }
     }
 
+    /** コマンドを実行する前に拒否したことを示すコマンド失敗を作る。 */
+    private fun rejected(message: String): McvmCommandException =
+        McvmCommandException.lightweight(message, kind = CommandFailureKind.REJECTED)
+
     /**
      * コマンドの実行または展開で起きた [e] を、代わりに投げる例外にする（要件 3.4, 3.5）。
      *
-     * [McvmCommandException] と [McvmRuntimeException] はそのまま返し、その他は原因を保持したコマンド失敗に包む。
+     * [McvmCommandException] と [McvmRuntimeException] はそのまま返し（内部の区別も変えない）、
+     * その他は原因を保持したコマンド失敗に包む。
      *
      * @param text 失敗したコマンド、または修飾文字列。
+     * @param wrappedKind 包んだコマンド失敗に付ける内部の区別。
      */
-    private fun commandFailure(e: Exception, text: String): Exception = when (e) {
+    private fun commandFailure(e: Exception, text: String, wrappedKind: CommandFailureKind): Exception = when (e) {
         is McvmCommandException, is McvmRuntimeException -> e
-        else -> McvmCommandException.lightweight("command failed: ${e.message ?: e.javaClass.name}: $text", e)
+        else -> McvmCommandException.lightweight("command failed: ${e.message ?: e.javaClass.name}: $text", e, wrappedKind)
     }
 
     /**
@@ -196,7 +207,7 @@ open class McvmSourceStack<S : Any>(
             SourceIteration(expandSource(origin, modifiers, fixed))
         } catch (e: Throwable) {
             rewind(base)
-            throw if (e is Exception) commandFailure(e, modifiers) else e
+            throw if (e is Exception) commandFailure(e, modifiers, CommandFailureKind.FAILED) else e
         }
         pushElement(origin, iteration)
     }
