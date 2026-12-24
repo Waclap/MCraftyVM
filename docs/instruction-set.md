@@ -1,6 +1,6 @@
 # 命令セット
 
-MCrafty VM の全 246 命令（opcode 0x00〜0xF5）のリファレンスです。Kotlin では `McvmPrimitiveInstructions` の定数（命令名を大文字にしたもの。`push_1` → `PUSH_1`）で書けます。
+MCrafty VM の全 251 命令（opcode 0x00〜0xFA）のリファレンスです。Kotlin では `McvmPrimitiveInstructions` の定数（命令名を大文字にしたもの。`push_1` → `PUSH_1`）で書けます。
 
 ## 表記
 
@@ -365,19 +365,20 @@ Double は Long スタック上のビット列として扱います。`dcmp` は
 ## コマンド
 
 Minecraft のコマンドを実行します（[Minecraft との連携](minecraft.md)）。`execute` は積まれている文脈でのコマンドの実行を表します。
+名前が `s` で始まる 5 命令は、実行時の失敗を例外にせずに続ける版です。失敗の条件は [補足](#srunsevalsrundsevaldsrunall) を見てください。
 
-| opcode | 命令     | オペランド | 動作                                           |
-|--------|----------|------------|------------------------------------------------|
-| 0xD2   | `run`    |            | `execute(pop_t());`                            |
-| 0xD3   | `eval`   |            | `push_i(execute(pop_t()));`                    |
-| 0xD4   | `rund`   | `$0`       | `execute(tP[$0]);`                             |
-| 0xD5   | `evald`  | `$0`       | `push_i(execute(tP[$0]));`                     |
-| 0xD6   | `runall` | `$0`       | `for (cmd in commandArrays[$0]) execute(cmd);` |
-| 0xF6   | `srun`   |            | `execute(pop_t());`（実行時に失敗しても次へ進む） |
-| 0xF7   | `seval`  |            | `push_i(execute(pop_t()));`（実行時に失敗したら `0` を積む） |
-| 0xF8   | `srund`  | `$0`       | `execute(tP[$0]);`（実行時に失敗しても次へ進む） |
-| 0xF9   | `sevald` | `$0`       | `push_i(execute(tP[$0]));`（実行時に失敗したら `0` を積む） |
-| 0xFA   | `srunall` | `$0`      | `for (cmd in commandArrays[$0]) execute(cmd);`（実行時に失敗しても残りを続ける） |
+| opcode | 命令      | オペランド | 動作                                                                             |
+|--------|-----------|------------|----------------------------------------------------------------------------------|
+| 0xD2   | `run`     |            | `execute(pop_t());`                                                              |
+| 0xD3   | `eval`    |            | `push_i(execute(pop_t()));`                                                      |
+| 0xD4   | `rund`    | `$0`       | `execute(tP[$0]);`                                                               |
+| 0xD5   | `evald`   | `$0`       | `push_i(execute(tP[$0]));`                                                       |
+| 0xD6   | `runall`  | `$0`       | `for (cmd in commandArrays[$0]) execute(cmd);`                                   |
+| 0xF6   | `srun`    |            | `execute(pop_t());`（実行時に失敗しても次へ進む）                                |
+| 0xF7   | `seval`   |            | `push_i(execute(pop_t()));`（実行時に失敗したら `0` を積む）                     |
+| 0xF8   | `srund`   | `$0`       | `execute(tP[$0]);`（実行時に失敗しても次へ進む）                                 |
+| 0xF9   | `sevald`  | `$0`       | `push_i(execute(tP[$0]));`（実行時に失敗したら `0` を積む）                      |
+| 0xFA   | `srunall` | `$0`       | `for (cmd in commandArrays[$0]) execute(cmd);`（実行時に失敗しても残りを続ける） |
 
 ## source の反復
 
@@ -452,6 +453,32 @@ append(I.INC, 0); appendIndex(2)       // Var[2] += 1
 ### Float・Double の比較の判定
 
 `fcmp` / `dcmp` の結果を `fg`〜`fle` で判定するとき、NaN を含む比較（`UNORDERED`）は `fne` だけが 1、それ以外は 0 になります。`icmp` / `lcmp` / `tcmp` の結果にも `fg`〜`fle` を使えます。
+
+### srun・seval・srund・sevald・srunall
+
+`run`・`eval`・`rund`・`evald`・`runall` と同じようにコマンドを実行し、実行時の失敗（対象が見つからないなど）だけを保護します。保護した失敗は、例外になりません。
+
+| 命令 | 失敗を保護したとき |
+|------|--------------------|
+| `srun`・`srund` | 何も積まずに次の命令へ進む |
+| `seval`・`sevald` | Int スタックに `0` を積んで次の命令へ進む |
+| `srunall` | 残りのコマンドを続けて順に実行する |
+
+次の失敗は保護せず、対応する既存の命令（先頭の `s` を除いた命令）と同じ例外を投げます。
+
+| 命令 | 失敗の条件 | 例外 |
+|------|------------|------|
+| `srun`・`seval` | 取り出した文字列が null | `NullPointerException` |
+| `srund`・`sevald` | `$0` が文字列プールの範囲外 | `InvalidCodeException` |
+| `srunall` | `$0` がコマンド配列の範囲外 | `InvalidCodeException` |
+| 5 命令すべて | 解析の失敗（構文の間違い、存在しないコマンド、権限の不足）、コマンドの入れ子の上限、文脈が積まれていない、実行器が無い、コマンドの中で起きた VM の誤用 | `CommandException` |
+| 5 命令すべて | コマンドの中から呼んだ同じ VM の関数で、例外が捕捉されなかった | 元の例外 |
+
+- 保護する失敗と保護しない失敗の一覧と、使うときの注意は [Minecraft との連携](minecraft.md#失敗しても続ける命令) を見てください。[独自の実行器](minecraft.md#独自の実行器) では、解析の失敗なども保護されます。
+- `srunall` の途中で保護しない失敗が起きると、その時点で例外を投げ、残りのコマンドを実行しません。
+- 例外はすべて例外テーブルで捕捉できます。同じ VM の命令数の上限による打ち切りは、保護も捕捉もできません。
+- コマンドの数と失敗の有無によらず、1 命令として数えます。
+- `srund`・`sevald`・`srunall` は、`rund` などと同じく解析結果を再利用します。`srun`・`seval` は毎回解析します（[解析結果の再利用](minecraft.md#固定のコマンドの解析結果の再利用)）。
 
 ### src_with・src_withd・src_next・src_pop
 
