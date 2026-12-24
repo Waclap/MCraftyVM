@@ -23,6 +23,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
 
 /**
  * VM と文脈スタックを組み合わせた統合テスト（要件 1.10, 2.9, 3.3–3.6, 5.3–5.6）。
+ * 修飾の展開と反復の命令（vm-source-instructions）も、展開を上書きした文脈スタックで確認する。
  *
  * 文字列を文脈とする偽の実行契約を持つ [McvmSourceStack] を VM の実行器に設定し、Minecraft を起動せずに
  * コマンド実行命令・Kotlin の `run`・再入・確定前の呼び出し・別の VM の呼び出しを確認する。
@@ -472,6 +473,396 @@ class SourceStackVmIntegrationTest {
         assertEquals(listOf(2), kit.popInts())
         kit.assertDepths()
     }
+
+    // ---- 修飾の展開と反復（vm-source-instructions 要件 1.1, 1.2, 3.3, 3.5, 3.6） ----
+
+    /**
+     * 修飾の展開を上書きし、`"src_with:文脈:修飾"` または `"src_withd:文脈:修飾"` を [calls] に記録する文脈スタック。
+     *
+     * `as @a` は `alice` と `bob`、`at @s` は現在の文脈に `@1` と `@2` を付けた 2 件、`as @e` は 0 件に展開し、
+     * それ以外は失敗にする。コマンドは [recordingStack] と同じく [calls] に記録する。
+     */
+    private inner class ExpandingSourceStack(action: (String, String) -> Int) : McvmSourceStack<String>({ source, command ->
+        calls += "$source:$command"
+        action(source, command)
+    }) {
+        override fun expandSource(source: String, modifiers: String, fixed: Boolean): List<String> {
+            calls += "${if (fixed) "src_withd" else "src_with"}:$source:$modifiers"
+            return when (modifiers) {
+                "as @a" -> listOf("alice", "bob")
+                "at @s" -> listOf("$source@1", "$source@2")
+                "as @e" -> emptyList()
+                else -> throw IllegalArgumentException("unknown modifier")
+            }
+        }
+    }
+
+    /** [ExpandingSourceStack] を設置し、`server` を 1 つ積んだ VM の組み立てキットと文脈スタックを作る。 */
+    private fun expandingKit(
+        vm: Mcvm = Mcvm.create(),
+        action: (String, String) -> Int = { _, _ -> 1 },
+    ): Pair<BytecodeTestKit, McvmSourceStack<String>> {
+        val stack = vm.installSourceStack { ExpandingSourceStack(action) }
+        stack.push("server")
+        return BytecodeTestKit(vm) to stack
+    }
+
+    /** `server` だけが積まれた状態に戻っていることを確かめる。 */
+    private fun McvmSourceStack<String>.assertOnlyServer() {
+        assertEquals(1, size)
+        assertEquals("server", peek())
+    }
+
+    /** `src_with` は String スタックの、`src_withd` は文字列プールの修飾を 1 回だけ展開し、各文脈で本体を実行する。 */
+    @Test
+    fun `src_with と src_withd で展開した各文脈で本体のコマンドが実行される`() {
+        val (kit, stack) = expandingKit()
+        kit.function("dynamic(T)") {
+            append(I.SRC_WITH)
+            rund("say origin")
+            iterate { rund("say hi") }
+            rund("say end")
+            append(I.RET)
+        }
+        kit.function("fixed()") {
+            forEachSource("as @a") { rund("say hi") }
+            rund("say end")
+            append(I.RET)
+        }
+        kit.confirm()
+
+        kit.run("dynamic(T)") { string("as @a") }
+        assertEquals(
+            listOf("src_with:server:as @a", "server:say origin", "alice:say hi", "bob:say hi", "server:say end"),
+            calls,
+        )
+        stack.assertOnlyServer()
+
+        calls.clear()
+        kit.run("fixed()")
+        assertEquals(listOf("src_withd:server:as @a", "alice:say hi", "bob:say hi", "server:say end"), calls)
+        stack.assertOnlyServer()
+        kit.assertDepths()
+    }
+
+    /** 0 件の展開は失敗ではなく、本体を 1 回も実行せずに終わる。 */
+    @Test
+    fun `0 件に展開した反復は本体を実行せずに終わる`() {
+        val (kit, stack) = expandingKit()
+        kit.function {
+            forEachSource("as @e") { rund("say hi") }
+            rund("say end")
+            append(I.RET)
+        }
+
+        kit.run()
+
+        assertEquals(listOf("src_withd:server:as @e", "server:say end"), calls)
+        stack.assertOnlyServer()
+    }
+
+    /** 内側の反復は外側の現在の文脈から展開され、終わると外側の文脈と位置に戻る。 */
+    @Test
+    fun `入れ子の反復は外側の現在の文脈から展開し終わると外側に戻る`() {
+        val (kit, stack) = expandingKit()
+        kit.function {
+            forEachSource("as @a") {
+                forEachSource("at @s") { rund("say in") }
+                rund("say out")
+            }
+            append(I.RET)
+        }
+
+        kit.run()
+
+        assertEquals(
+            listOf(
+                "src_withd:server:as @a",
+                "src_withd:alice:at @s", "alice@1:say in", "alice@2:say in", "alice:say out",
+                "src_withd:bob:at @s", "bob@1:say in", "bob@2:say in", "bob:say out",
+            ),
+            calls,
+        )
+        stack.assertOnlyServer()
+    }
+
+    /** `src_pop` の後に分岐すると、残りの文脈を飛ばして内側の反復だけを抜ける。 */
+    @Test
+    fun `src_pop で内側の反復だけを途中で抜ける`() {
+        val (kit, stack) = expandingKit()
+        kit.function {
+            forEachSource("as @a") {
+                val exit = createAnchor()
+                forEachSource("at @s") {
+                    rund("say in")
+                    append(I.SRC_POP, I.JMP)
+                    appendIndex(exit)
+                }
+                placeAnchor(exit)
+                rund("say out")
+            }
+            append(I.RET)
+        }
+
+        kit.run()
+
+        assertEquals(
+            listOf("alice@1:say in", "alice:say out", "bob@1:say in", "bob:say out"),
+            calls.filterNot { it.startsWith("src_") },
+        )
+        stack.assertOnlyServer()
+    }
+
+    /** 展開の失敗は例外テーブルでコマンド失敗として捕捉でき、文脈スタックは変わらない。 */
+    @Test
+    fun `展開の失敗はコマンド失敗として捕捉でき文脈は変わらない`() {
+        val (kit, stack) = expandingKit()
+        kit.function { catchingAll { sourceWithd("bogus") } }
+
+        kit.run()
+
+        val message = kit.caughtCommandFailure()
+        assertTrue("unknown modifier" in message && "bogus" in message, message)
+        stack.assertOnlyServer()
+    }
+
+    // ---- 例外と打ち切りの後の深さ（vm-source-instructions 要件 4.4, 5.2, 5.4） ----
+
+    /** `fail` というコマンドだけを失敗させる処理。 */
+    private val failOnRequest: (String, String) -> Int = { _, command ->
+        if (command == "fail") throw IllegalArgumentException("requested") else 1
+    }
+
+    /** 反復の本体の中の `try` で捕捉すると、同じ文脈のまま続き、次の反復へ進む。 */
+    @Test
+    fun `反復の中の try で捕捉すると次の文脈へ進める`() {
+        val (kit, stack) = expandingKit(action = failOnRequest)
+        kit.native("push()") { stack.push("plain") }
+        kit.function {
+            forEachSource("as @a") {
+                catchingAndContinue {
+                    callTest("push()")
+                    sourceWithd("at @s")
+                    rund("fail")
+                }
+                rund("say after")
+            }
+            append(I.RET)
+        }
+
+        kit.run()
+
+        assertEquals(
+            listOf("plain:fail", "alice:say after", "plain:fail", "bob:say after"),
+            calls.filterNot { it.startsWith("src_") },
+        )
+        stack.assertOnlyServer()
+    }
+
+    /** 反復の外側の `try` で捕捉すると、反復要素も `push` の要素も取り除かれ、元の文脈で続く。 */
+    @Test
+    fun `反復の外の try で捕捉すると元の文脈に戻る`() {
+        val (kit, stack) = expandingKit(action = failOnRequest)
+        kit.native("push()") { stack.push("plain") }
+        kit.function {
+            catchingAndContinue {
+                forEachSource("as @a") {
+                    callTest("push()")
+                    rund("fail")
+                }
+            }
+            rund("say after")
+            append(I.RET)
+        }
+
+        kit.run()
+
+        assertEquals(listOf("src_withd:server:as @a", "plain:fail", "server:say after"), calls)
+        stack.assertOnlyServer()
+    }
+
+    /** 捕捉されない例外と命令数の上限による打ち切りでは、入口の深さに戻ってから例外が届く。 */
+    @Test
+    fun `捕捉されない例外と打ち切りの後は入口の深さに戻る`() {
+        val (kit, stack) = expandingKit(Mcvm.create(maxInstruction = 50), failOnRequest)
+        kit.native("push()") { stack.push("plain") }
+        kit.function("failing()") {
+            forEachSource("as @a") {
+                callTest("push()")
+                sourceWithd("at @s")
+                rund("fail")
+            }
+            append(I.RET)
+        }
+        kit.function("looping()") {
+            forEachSource("as @a") {
+                callTest("push()")
+                sourceWithd("at @s")
+                jumpToSelf()
+            }
+        }
+
+        kit.assertCommandFailure(kit.runFailing("failing()"), "requested")
+        stack.assertOnlyServer()
+
+        assertFailsWith<McvmInstructionLimitException> { kit.run("looping()") }
+        stack.assertOnlyServer()
+        kit.assertDepths()
+    }
+
+    /** 正常に終わる呼び出しでは、残した反復要素だけが取り除かれ、`push` の要素は残る。 */
+    @Test
+    fun `正常に終わると残した反復要素だけが取り除かれる`() {
+        val (kit, stack) = expandingKit()
+        kit.native("push()") { stack.push("plain") }
+        kit.function {
+            sourceWithd("as @a")
+            callTest("push()")
+            sourceWithd("at @s")
+            append(I.RET)
+        }
+
+        kit.run()
+
+        assertEquals(2, stack.size)
+        assertEquals("plain", stack.pop())
+        stack.assertOnlyServer()
+    }
+
+    // ---- 反復の途中のネイティブ関数と再入（vm-source-instructions 要件 6.5, 6.6） ----
+
+    /** 反復の途中の `withSource` は処理の間だけ別の文脈を使い、終わると反復の現在の文脈に戻る。 */
+    @Test
+    fun `反復の途中のネイティブ関数の withSource の後は反復の文脈に戻る`() {
+        val (kit, stack) = expandingKit()
+        kit.native("nested()") {
+            stack.withSource("inner") { kit.vm.run("say inner") }
+        }
+        kit.function {
+            forEachSource("as @a") {
+                callTest("nested()")
+                rund("say after")
+            }
+            append(I.RET)
+        }
+
+        kit.run()
+
+        assertEquals(
+            listOf("inner:say inner", "alice:say after", "inner:say inner", "bob:say after"),
+            calls.filterNot { it.startsWith("src_") },
+        )
+        stack.assertOnlyServer()
+    }
+
+    /** ネイティブ関数が積んだ文脈で呼んだ関数が反復要素を残しても、取り除かれて `pop` が対応する文脈を返す。 */
+    @Test
+    fun `呼んだ関数が残した反復要素は取り除かれ積んだ文脈を取り除ける`() {
+        val (kit, stack) = expandingKit()
+        kit.function("leave()") {
+            sourceWithd("at @s")
+            append(I.RET)
+        }
+        kit.native("nested()") {
+            stack.push("pushed")
+            kit.vm.invokeStatic("test.Test", "leave()")
+            assertEquals("pushed", stack.pop())
+            stack.withSource("inner") {
+                kit.vm.invokeStatic("test.Test", "leave()")
+                assertEquals("inner", stack.peek())
+            }
+        }
+        kit.function {
+            forEachSource("as @a") {
+                callTest("nested()")
+                rund("say after")
+            }
+            append(I.RET)
+        }
+
+        kit.run()
+
+        assertEquals(
+            listOf(
+                "src_withd:server:as @a",
+                "src_withd:pushed:at @s", "src_withd:inner:at @s", "alice:say after",
+                "src_withd:pushed:at @s", "src_withd:inner:at @s", "bob:say after",
+            ),
+            calls,
+        )
+        stack.assertOnlyServer()
+    }
+
+    /** 反復の途中のコマンドから同じ VM に再入しても、外側の反復は変えられず、内側の反復は独立して動く。 */
+    @Test
+    fun `反復の途中のコマンドからの再入は外側の反復を変えない`() {
+        lateinit var kit: BytecodeTestKit
+        val (created, stack) = expandingKit { _, command ->
+            if (command == "reenter") {
+                for ((entry, instruction) in listOf("next()" to "src_next", "pop()" to "src_pop")) {
+                    val e = assertFailsWith<McvmRuntimeException> { kit.testClass(entry) }
+                    kit.assertBuiltin(e, BuiltinExceptionKind.INVALID_CODE, instruction)
+                }
+                kit.testClass("inner()")
+            }
+            1
+        }
+        kit = created
+        kit.function("next()") {
+            val end = createAnchor()
+            append(I.SRC_NEXT)
+            appendIndex(end)
+            placeAnchor(end)
+            append(I.RET)
+        }
+        kit.function("pop()") { append(I.SRC_POP, I.RET) }
+        kit.function("inner()") {
+            forEachSource("at @s") { rund("say in") }
+            append(I.RET)
+        }
+        kit.function {
+            forEachSource("as @a") {
+                rund("reenter")
+                rund("say after")
+            }
+            append(I.RET)
+        }
+
+        kit.run()
+
+        assertEquals(
+            listOf(
+                "alice:reenter", "alice@1:say in", "alice@2:say in", "alice:say after",
+                "bob:reenter", "bob@1:say in", "bob@2:say in", "bob:say after",
+            ),
+            calls.filterNot { it.startsWith("src_") },
+        )
+        stack.assertOnlyServer()
+        kit.assertDepths()
+    }
+
+    /** 実行の途中でもう一度設置しても、VM から見た source スタックは同じもののままで、反復が続く。 */
+    @Test
+    fun `反復の途中で設置し直しても同じ source スタックのまま反復が続く`() {
+        val (kit, stack) = expandingKit()
+        val installed = assertNotNull(kit.vm.sourceStack)
+        kit.native("reinstall()") {
+            assertSame(stack, kit.vm.installSourceStack<ExpandingSourceStack> { error("作成しない") })
+            assertSame(installed, kit.vm.sourceStack)
+        }
+        kit.function {
+            forEachSource("as @a") {
+                callTest("reinstall()")
+                rund("say after")
+            }
+            append(I.RET)
+        }
+
+        kit.run()
+
+        assertEquals(listOf("src_withd:server:as @a", "alice:say after", "bob:say after"), calls)
+        stack.assertOnlyServer()
+    }
 }
 
 /** 文字列プールの [value] を `string` で String スタックに積む命令を書き込む。 */
@@ -530,4 +921,47 @@ private fun FrameImage.catchingAll(body: FrameImage.() -> Unit) {
     append(I.RET)
     placeAnchor(handler)
     append(I.RET)
+}
+
+/** 文字列プールの修飾 [modifiers] を `src_withd` で展開する命令を書き込む。 */
+private fun FrameImage.sourceWithd(modifiers: String) {
+    append(I.SRC_WITHD)
+    appendIndex(addStringPool(modifiers))
+}
+
+/** 一番上の反復要素の各文脈で [body] をくり返す命令を書き込む。 */
+private fun FrameImage.iterate(body: FrameImage.() -> Unit) {
+    val loop = createAnchor()
+    val end = createAnchor()
+    placeAnchor(loop)
+    append(I.SRC_NEXT)
+    appendIndex(end)
+    body()
+    append(I.JMP)
+    appendIndex(loop)
+    placeAnchor(end)
+}
+
+/** [modifiers] を `src_withd` で展開し、各文脈で [body] をくり返す命令を書き込む。 */
+private fun FrameImage.forEachSource(modifiers: String, body: FrameImage.() -> Unit) {
+    sourceWithd(modifiers)
+    iterate(body)
+}
+
+/** [body] をすべての例外を捕捉する try で囲み、捕捉した例外を捨てて、正常時と同じ続きへ進む命令を書き込む。 */
+private fun FrameImage.catchingAndContinue(body: FrameImage.() -> Unit) {
+    val start = createAnchor()
+    val end = createAnchor()
+    val handler = createAnchor()
+    val next = createAnchor()
+    append(I.TRY)
+    appendIndex(addExceptionHandler(start, end, handler))
+    placeAnchor(start)
+    body()
+    placeAnchor(end)
+    append(I.JMP)
+    appendIndex(next)
+    placeAnchor(handler)
+    append(I.DROP_O)
+    placeAnchor(next)
 }
