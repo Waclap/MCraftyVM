@@ -1612,7 +1612,7 @@ object ManualScenarios {
      *    - 実行の失敗（対象が見つからない）: 既存の命令は例外になる。保護版は次の命令へ進み、`seval` / `sevald` だけが `0` を積む。
      *      文脈へ表示されたメッセージは、既存の命令と同じになる。
      *    - 解析の失敗（構文の間違い・存在しないコマンド・途中で終わるコマンド・権限の不足）: 保護版も `mcvm.lang.CommandException` に
-     *      なり、メッセージが既存の命令と同じになる。途中で終わるコマンドは `unknown command: <コマンド>`、
+     *      なり、メッセージが既存の命令と同じになる。`command failed: <コマンド>: ` に続く内容は、途中で終わるコマンドでは `unknown command: <コマンド>`、
      *      ほかは Minecraft のエラー文（ゲームの言語設定に従う）。
      *    - `runall`: 最初の失敗で終わる（`[10]`）。`srunall`: 失敗したコマンドの後も続く（`[10, 20, 30]`）。
      *      `srunall`（途中に解析の失敗）: その時点で例外になる（`[10, 20]`）。数は、実行されたコマンドの印（水平の向き）である。
@@ -1795,7 +1795,7 @@ object ManualScenarios {
 
     /**
      * 解析に失敗する [command] で、保護版も既存の命令と同じ例外になり、文脈へ何も表示されない（表示があれば、実行の失敗である）。
-     * [message] が null でなければ、例外のメッセージがそれと一致することも確かめる。
+     * [message] が null でなければ、例外のメッセージが `command failed: <コマンド>: ` に [message] を続けたものと一致することも確かめる。
      */
     private fun CommandSourceStack.checkThrown(
         label: String,
@@ -1804,7 +1804,7 @@ object ManualScenarios {
         context: CommandSourceStack = this,
     ): Boolean {
         val comparisons = compareSafeForms(command, context)
-        val expected = message?.let { "$COMMAND_EXCEPTION: $it" }
+        val expected = message?.let { "$COMMAND_EXCEPTION: command failed: $command: $it" }
         val shownError = expected ?: comparisons.firstNotNullOfOrNull { it.original.error }
         return judgeSafe("$label [$command]", comparisons, "既存の命令と同じ例外: $shownError") {
             val error = it.original.error
