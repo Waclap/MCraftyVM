@@ -411,8 +411,11 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
         }
     }
 
-    /** 活性化の入口の source スタック [entrySources] が途中で置き換えられていれば、現在のもの。そうでなければ null。 */
-    private fun replacedSources(entrySources: VmSourceStack?): VmSourceStack? =
+    /**
+     * 記録しておいた source スタック [entrySources]（活性化の入口、または保護つきのコマンドの実行の直前のもの）が
+     * 途中で置き換えられていれば、現在のもの。そうでなければ null。
+     */
+    internal fun replacedSources(entrySources: VmSourceStack?): VmSourceStack? =
         sourceStack.takeIf { it !== entrySources }
 
     /**

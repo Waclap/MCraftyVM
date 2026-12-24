@@ -65,7 +65,7 @@ internal fun Mcvm.toVmException(t: Throwable, function: McvmFunction? = null, pc
  * 判定はネイティブ関数・コマンド実行器という VM の外へ出て戻る境界でだけ行う。境界で別の VM の例外はこの VM の
  * 組み込み例外に変換されるため、実行ループ・活性化・クラス初期化に届く打ち切りは常にこの VM のものである。
  */
-private fun Mcvm.isOwn(e: McvmRuntimeException): Boolean = e.vm === this
+internal fun Mcvm.isOwn(e: McvmRuntimeException): Boolean = e.vm === this
 
 /**
  * 入れ子の呼び出しから出た [e] の例外オブジェクトを元に戻すときに、最初の発生位置もそのオブジェクトのものに戻す（要件 17.2, 17.4）。
@@ -126,11 +126,22 @@ internal fun Mcvm.executeCommandTranslated(
 ): Int {
     val executor = requireCommandExecutor(command, caller, callerPc)
     try {
-        val route = commandFromVm
-        return if (route != null) route.execute(command, fixed) else executor.execute(command)
+        return dispatchCommand(executor, command, fixed)
     } catch (e: Throwable) {
         throw translateCommandFailure(e, command, caller, callerPc)
     }
+}
+
+/**
+ * [command] を、VM の命令からの経路 [Mcvm.commandFromVm] があればその経路で、無ければ [executor] の公開の `execute` で実行する。
+ * 失敗は変換せず、そのまま投げる。[executeCommandTranslated] と [executeCommandProtected] が共用する。
+ *
+ * @param executor 設定されている実行器（[requireCommandExecutor] の結果）。
+ * @param fixed バイトコードに固定の文字列として書かれたコマンドなら true。経路が無ければ使わない。
+ */
+internal fun Mcvm.dispatchCommand(executor: McvmCommandExecutor, command: String, fixed: Boolean): Int {
+    val route = commandFromVm
+    return if (route != null) route.execute(command, fixed) else executor.execute(command)
 }
 
 /**
