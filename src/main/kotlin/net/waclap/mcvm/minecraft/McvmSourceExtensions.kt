@@ -44,6 +44,12 @@ import net.waclap.mcvm.interpreter.Mcvm
  * 3. 解析結果のオブジェクトを実行中に書き換える mod のコマンド（解析結果は実行の間で共有される）。
  * 4. コマンドツリーを置き換えずにコマンドを登録し直す mod（置き換え前の解析結果が残りうる）。
  *
+ * 例外時の巻き戻し（vm-source-instructions 要件 5.2, 5.4）:
+ * VM の実行中に例外が起きると、文脈スタックは、例外テーブルで捕捉したときは対応する `try` の時点の深さまで、
+ * 捕捉されずに Kotlin へ届くとき（実行の打ち切りを含む）は `invokeStatic` などの呼び出しの入口の深さまで戻る。
+ * このとき、反復要素だけでなく、その間にネイティブ関数がこの関数で積んだままにした文脈も取り除かれる。
+ * 呼び出しの前に積んだ文脈は取り除かれない。
+ *
  * @param source 積む文脈。
  * @throws IllegalStateException [MinecraftCommandExecutor] 以外の実行器が設定済みのとき。状態は変わらない（1.8）。
  */
@@ -56,9 +62,13 @@ fun Mcvm.pushSource(source: CommandSourceStack) {
  *
  * 実行器は設置しない。
  *
+ * 命令 `src_with` / `src_withd` が積んだ反復要素は取り除けない。一番上が反復要素のときは
+ * [IllegalStateException] になるので、命令 `src_pop` で取り除く（vm-source-instructions 要件 6.4）。
+ *
  * @return 取り除いた文脈。
  * @throws IllegalStateException 文脈が 1 つも積まれていないとき（実行器が未設置・別の実行器のときを含む）。
  *   メッセージは空の文脈スタックの [McvmSourceStack.pop] と同じ。状態は変わらない（1.5）。
+ *   一番上が反復要素のときも同じ例外の型で失敗し、状態は変わらない。
  */
 fun Mcvm.popSource(): CommandSourceStack =
     // 未設置なら、設置せずに空の実行器で pop して同じ例外を投げる。
@@ -66,12 +76,17 @@ fun Mcvm.popSource(): CommandSourceStack =
 
 /**
  * この VM の文脈スタックの一番上の文脈（要件 1.3, 1.4）。積まれていなければ null。実行器は設置しない。
+ *
+ * 一番上が `src_with` / `src_withd` の反復要素なら、その現在の文脈を返す。最初の `src_next` までは、
+ * 展開の起点にした文脈である（vm-source-instructions 要件 1.5, 6.2）。
  */
 val Mcvm.currentSource: CommandSourceStack?
     get() = installedSourceStack<MinecraftCommandExecutor>()?.peek()
 
 /**
  * この VM の文脈スタックに積まれている文脈の数（要件 1.4）。実行器が未設置なら 0。実行器は設置しない。
+ *
+ * `src_with` / `src_withd` の反復要素は、展開した文脈の件数によらず 1 つと数える（vm-source-instructions 要件 6.3）。
  */
 val Mcvm.sourceDepth: Int
     get() = installedSourceStack<MinecraftCommandExecutor>()?.size ?: 0
