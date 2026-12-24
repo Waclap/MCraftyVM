@@ -3,10 +3,17 @@
 
 package net.waclap.mcvm.testmod
 
+import net.minecraft.commands.CommandSource
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
+import net.minecraft.commands.arguments.EntityAnchorArgument
+import net.minecraft.commands.arguments.coordinates.BlockPosArgument
 import net.minecraft.network.chat.Component
 import net.minecraft.server.permissions.LevelBasedPermissionSet
+import net.minecraft.world.entity.Entity
+import net.minecraft.world.entity.Marker
+import net.minecraft.world.level.gamerules.GameRules
+import net.minecraft.world.phys.Vec3
 import net.waclap.mcvm.interpreter.BuiltinExceptionKind
 import net.waclap.mcvm.interpreter.Mcvm
 import net.waclap.mcvm.interpreter.McvmInstructionLimitException
@@ -29,7 +36,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
 /**
  * ゲーム内手動確認のシナリオ M1〜M11, M14（要件 7.3）と、固定コマンドの解析結果の保持の確認 `cache`
  * （vm-command-parse-cache の要件 7.4）、ネイティブ関数からの例外の送出の確認 `throw` / `throwcmd` / `throwcontext`
- * （vm-native-throw）。
+ * （vm-native-throw）、修飾の展開と `execute` の一致の確認 `src` / `srcfail`（vm-source-instructions）。
  *
  * シナリオごとに VM を作り、vm-class-model のビルダー API でバイトコードを登録して `vm.confirm()` で確定してから、
  * 本体の公開 API（`pushSource` / `popSource` / `withSource` / `sourceDepth` / `vm.run` / `invokeStatic`）だけで実行して、
@@ -56,6 +63,8 @@ object ManualScenarios {
         "throw" to ::throwForms,
         "throwcmd" to ::throwCommand,
         "throwcontext" to ::throwContext,
+        "src" to ::sourceExpansion,
+        "srcfail" to ::sourceFailures,
     )
 
     /** 登録されているシナリオ名（登録順）。 */
@@ -418,8 +427,14 @@ object ManualScenarios {
      *
      * 本文が [RECURSION_MARKER] なら、M14 の実行中であれば同じ VM を再び呼び出し、放送は止める（チャット欄に出さない）。
      * コマンドを登録せずに、VM → コマンド → VM の同期的な再入を作るための入口。
+     *
+     * 本文が [CAPTURE_MARKER] なら、`src` / `srcfail` の記録中であれば `say` を実行した [source] を記録し、放送は止める。
      */
-    fun allowCommandMessage(text: String): Boolean {
+    fun allowCommandMessage(text: String, source: CommandSourceStack): Boolean {
+        if (text == CAPTURE_MARKER) {
+            capturedSources?.add(source)
+            return false
+        }
         if (text != RECURSION_MARKER) return true
         recursionEntry?.invoke()
         return false
@@ -635,6 +650,471 @@ object ManualScenarios {
         return if (code == 0) text else "$text（フィールド 1 = $code）"
     }
 
+    // ---- src / srcfail: 修飾の展開（vm-source-instructions） ----
+
+    /** source の記録のきっかけとなる `say` の本文。[allowCommandMessage] が `say` の source を記録し、放送を止める。 */
+    const val CAPTURE_MARKER: String = "mcvm-testmod:capture"
+
+    /** 記録中の source の一覧（[captureSources] の実行中だけ設定する）。 */
+    private var capturedSources: MutableList<CommandSourceStack>? = null
+
+    /**
+     * `src`: 修飾ごとに、`src_with` / `src_withd` の反復の本体で実行したコマンドの source の内容と順序が、
+     * Minecraft 自身の `execute <修飾> run ...` と一致することを確認する（vm-source-instructions の要件 1.3, 1.4, 8.6）。
+     *
+     * 比べ方: `execute <修飾> run say <CAPTURE_MARKER>` を Minecraft のコマンドの実行（`performPrefixedCommand`）に
+     * そのまま渡し、VM では反復の本体で同じ `say` を `rund` で実行する。`say` の放送の直前のイベント（[allowCommandMessage]）は
+     * `say` を実行した source そのものを受け取るので、コマンドを登録せずに、実行者・位置・向き・ディメンション・
+     * 基準点（anchored）・順序を両者で同じ方法で記録できる。放送は止めるため、チャットには出ない。
+     *
+     * 手動の手順（`src` と `srcfail` に共通の準備）:
+     * 1. `./gradlew runTestmodClient` で起動する（IntelliJ IDEA では実行構成 `Testmod Client`）。
+     * 2. シングルプレイで、チートを許可したワールドを作って入る（`say` と `execute` の権限が要る）。
+     *    オーバーワールドの地上に立つ。スーパーフラットが分かりやすい。
+     * 3. チャット（`/` を付けない）で `!mcvm src` を実行する。
+     * 4. 修飾ごとに `src: OK [修飾] 3 件 [a, b, c]` の形の行が出る。角かっこの中は、実行された順の実行者
+     *    （`a` / `b` / `c` / `vehicle` / `passenger` は確認用の防具立て。それ以外はエンティティの名前）である。
+     *    `NG` の行は赤字になり、`execute` / `src_with` / `src_withd` のそれぞれの値が続く。
+     * 5. 最後の行が `src: まとめ: すべて OK（n / n）` なら合格。`NG` が 1 つでもあれば、その行を控えて原因を調べる。
+     *
+     * 確認用のエンティティは、プレイヤーの近くに見えない防具立てとして作り、終わりに（失敗しても）削除する。
+     * それ以外のワールドの内容は変えない。
+     */
+    private fun sourceExpansion(source: CommandSourceStack) {
+        if (!source.canCapture("src")) return
+        val vm = scenarioVm {
+            SOURCE_CASES.forEachIndexed { index, case ->
+                for (form in SOURCE_FORMS) {
+                    function(form.signature(index)) {
+                        expand(form, case.modifiers)
+                        forEachSource { rund(CAPTURE_COMMAND) }
+                        append(I.RET)
+                    }
+                }
+            }
+        }
+        val passed = withSourceTestEntities(source) {
+            SOURCE_CASES.mapIndexed { index, case -> source.compareWithExecute("src", vm, index, case) }
+        }
+        source.summarize("src", passed)
+    }
+
+    /**
+     * `srcfail`: 展開の失敗が、`src_with` / `src_withd` のどちらでもコマンド失敗としてバイトコードの例外テーブルで捕捉でき、
+     * 決められたメッセージを持ち、チャットに自動では表示されないことを確認する
+     * （vm-source-instructions の要件 1.4, 2.1〜2.5, 2.10, 8.6）。
+     *
+     * 手動の手順（準備は [sourceExpansion] の 1. と 2. と同じ）:
+     * 1. チャットで `!mcvm srcfail` を実行する。
+     * 2. すべての行が `srcfail: ` で始まり、失敗の確認は、命令ごとに
+     *    `srcfail: OK [修飾] src_with 捕捉: mcvm.lang.CommandException: <メッセージ>` の形で出る（`NG` は赤字）。
+     *    `execute` と件数を比べる行は、`srcfail: OK [修飾] …件` の形になる。メッセージは次のとおりになる。
+     *    - 構文の誤り・`positioned 1 2`・権限不足: Minecraft のエラー文（ゲームの言語設定に従う）。
+     *    - 空: `empty source modifiers`、途中で終わる: `incomplete source modifiers`、
+     *      `run`: `source modifiers must not contain 'run'`、`store` / `if function`: `unsupported source modifier`。
+     *    - 1 つの source だけの失敗: ワールドの範囲外の位置であることを示す Minecraft のエラー文（`execute` は失敗した分を飛ばして 1 件）。
+     *    - 件数の上限: `too many command sources (limit: 3)`（対象 3 件に対し、上限 3 で失敗し、上限 4 では成功する）。
+     *    - 対象なし: 失敗ではなく、`0 件 []` になる。
+     * 3. `srcfail: ` で始まらない行（Minecraft の赤字のエラーなど）が 1 つも出ないことを確認する（2.10）。
+     *    シナリオも、文脈へ送られたメッセージを記録して調べ、あれば `NG` とその内容を表示する。
+     * 4. 最後の行が `srcfail: まとめ: すべて OK（n / n）` なら合格。
+     * 5. `/gamerule minecraft:max_command_forks` の値が、実行の前と同じであることを確認する
+     *    （上限の確認の間だけ変え、失敗しても元に戻す）。
+     */
+    private fun sourceFailures(source: CommandSourceStack) {
+        if (!source.canCapture("srcfail")) return
+        val passed = withSourceTestEntities(source) {
+            checkRejectedModifiers(source) + checkPartialFailure(source) + checkForkLimit(source) + checkNoTargets(source)
+        }
+        source.summarize("srcfail", passed)
+    }
+
+    /** 修飾 1 つ分の確認。[count] は期待する件数（地形によって変わるものは null）、[summons] はマーカーを作る修飾かどうか。 */
+    private class SourceCase(val modifiers: String, val count: Int?, val summons: Boolean = false)
+
+    /** 展開の命令の形。[prefix] は、その形の関数の名前に使う。 */
+    private enum class SourceForm(val instruction: String, val prefix: String) {
+        DYNAMIC("src_with", "with"),
+        FIXED("src_withd", "withd");
+
+        fun signature(index: Int): String = "$prefix$index()"
+    }
+
+    private val SOURCE_FORMS: List<SourceForm> = SourceForm.entries
+
+    /** 比べる source の内容。 */
+    private data class SourceView(
+        val entity: String,
+        val position: Vec3,
+        val yRot: Float,
+        val xRot: Float,
+        val dimension: String,
+        val anchor: EntityAnchorArgument.Anchor,
+    ) {
+        override fun toString(): String = "$entity 位置 $position 向き ($yRot, $xRot) $dimension $anchor"
+    }
+
+    /** 1 回の実行で記録した source の一覧と、VM の外へ出た例外の説明（無ければ null）。 */
+    private data class Captured(val views: List<SourceView>, val error: String?) {
+        override fun toString(): String = "${views.size} 件 $views" + if (error == null) "" else "、例外 $error"
+    }
+
+    private const val CAPTURE_COMMAND: String = "say $CAPTURE_MARKER"
+
+    /** 確認用のエンティティすべてに付けるタグ。個別の名前は [SOURCE_LABEL] を接頭辞とするタグで表す。 */
+    private const val SOURCE_TAG: String = "mcvm_src"
+    private const val SOURCE_LABEL: String = "mcvm_src_is_"
+
+    /** 確認用のエンティティの 3 体（a / b / c）と、そのうちの a、乗り物、乗っている側、ワールドの上端より上の組。 */
+    private const val TARGETS: String = "@e[tag=mcvm_src_target]"
+    private const val NEAREST: String = "@e[tag=mcvm_src_target,sort=nearest]"
+    private const val TARGET_A: String = "@e[tag=mcvm_src_is_a,limit=1]"
+    private const val VEHICLE: String = "@e[tag=mcvm_src_is_vehicle]"
+    private const val PASSENGER: String = "@e[tag=mcvm_src_is_passenger]"
+    private const val PAIR: String = "@e[tag=mcvm_src_pair]"
+    private const val NO_TARGETS: String = "@e[tag=mcvm_none]"
+    private const val TARGET_COUNT: Int = 3
+
+    /** `src` で `execute` と比べる修飾。 */
+    private val SOURCE_CASES: List<SourceCase> = listOf(
+        SourceCase("as @s", 1),
+        SourceCase("as $TARGETS", 3),
+        SourceCase("as $NEAREST", 3),
+        SourceCase("as @e[tag=mcvm_src_target,sort=furthest]", 3),
+        SourceCase("as @e[tag=mcvm_src_target,sort=nearest,limit=2]", 2),
+        SourceCase("at $NEAREST", 3),
+        SourceCase("as $NEAREST at @s", 3),
+        SourceCase("as $NEAREST at @s positioned ^ ^ ^1", 3),
+        SourceCase("as $NEAREST at @s as $NEAREST", 9),
+        SourceCase("positioned 0.5 100 0.5", 1),
+        SourceCase("positioned ~1 ~2 ~-3", 1),
+        SourceCase("positioned ^1 ^ ^2", 1),
+        SourceCase("positioned as $NEAREST", 3),
+        SourceCase("positioned over motion_blocking", 1),
+        SourceCase("rotated 45 30", 1),
+        SourceCase("rotated ~10 ~-5", 1),
+        SourceCase("rotated as $NEAREST", 3),
+        SourceCase("facing ~5 ~1 ~", 1),
+        SourceCase("facing entity $TARGET_A feet", 1),
+        SourceCase("facing entity $TARGET_A eyes", 1),
+        SourceCase("anchored eyes", 1),
+        SourceCase("anchored eyes facing entity $TARGET_A eyes positioned ^ ^ ^1", 1),
+        SourceCase("align xyz", 1),
+        SourceCase("align xz", 1),
+        SourceCase("in minecraft:the_nether", 1),
+        SourceCase("in minecraft:the_nether positioned as $NEAREST", 3),
+        SourceCase("as $PASSENGER on vehicle", 1),
+        SourceCase("as $VEHICLE on passengers at @s", 1),
+        SourceCase("as $TARGETS on vehicle", 0),
+        SourceCase("if entity $TARGET_A", 1),
+        SourceCase("unless entity $TARGET_A", 0),
+        SourceCase("as $NEAREST if entity @s[tag=mcvm_src_is_b] at @s", 1),
+        SourceCase("if block ~ ~-1 ~ minecraft:air", null),
+        SourceCase("unless block ~ ~-1 ~ minecraft:air", null),
+        SourceCase("summon minecraft:marker", 1, summons = true),
+        SourceCase("as $NO_TARGETS", 0),
+        SourceCase("as $NO_TARGETS at @s", 0),
+    )
+
+    /** `srcfail` で拒否される修飾と、原因の文言（null なら Minecraft のエラー文）。 */
+    private val REJECTED_MODIFIERS: List<Pair<String, String?>> = listOf(
+        "nope" to null,
+        "as @a nope" to null,
+        "positioned 1 2" to null,
+        "" to "empty source modifiers",
+        "   " to "empty source modifiers",
+        "as @a at" to "incomplete source modifiers",
+        "as @a at " to "incomplete source modifiers",
+        "run $CAPTURE_COMMAND" to "source modifiers must not contain 'run'",
+        "as @a run $CAPTURE_COMMAND" to "source modifiers must not contain 'run'",
+        "store result score @s mcvm_none" to "unsupported source modifier",
+        "if function mcvm_testmod:return_five" to "unsupported source modifier",
+        "unless function mcvm_testmod:return_five" to "unsupported source modifier",
+    )
+
+    /** 構文の誤り・空・途中で終わる・`run`・対象外と、権限不足（要件 2.1〜2.3）。 */
+    private fun checkRejectedModifiers(source: CommandSourceStack): List<Boolean> {
+        val rejected = REJECTED_MODIFIERS.map { (modifiers, cause) ->
+            val expected = if (cause == null) source.executeError(modifiers) else "$cause: $modifiers"
+            source.checkFailure("[$modifiers]", modifiers, expected)
+        }
+        val lowered = source.withPermission(LevelBasedPermissionSet.ALL)
+        return rejected + source.checkFailure("[as @s]（権限を下げた文脈）", "as @s", lowered.executeError("as @s"), lowered)
+    }
+
+    /** 2 件に分かれた後の 1 件だけが失敗する修飾。`execute` は失敗した分を飛ばし、VM は全体を失敗にする（要件 2.4）。 */
+    private fun checkPartialFailure(source: CommandSourceStack): List<Boolean> {
+        val modifiers = "at $PAIR unless block ~ ~ ~ minecraft:bedrock"
+        val byExecute = captureSources { source.execute(modifiers) }.size
+        source.judge("srcfail", byExecute == 1, "[$modifiers] execute は失敗した分を飛ばす", "$byExecute 件（期待値 1 件）")
+        val expected = BlockPosArgument.ERROR_OUT_OF_WORLD.create().message
+        return listOf(byExecute == 1, source.checkFailure("[$modifiers]（1 件だけ失敗）", modifiers, expected))
+    }
+
+    /**
+     * 件数の上限（要件 2.5）。対象と同じ数の上限では失敗し、1 つ大きい上限では `execute` と同じ結果になる。
+     * ゲームルールは、失敗しても元の値に戻す。
+     */
+    private fun checkForkLimit(source: CommandSourceStack): List<Boolean> {
+        val rules = source.level.gameRules
+        val original = rules.get(GameRules.MAX_COMMAND_FORKS)
+        val modifiers = "as $TARGETS"
+        try {
+            rules.set(GameRules.MAX_COMMAND_FORKS, TARGET_COUNT, source.server)
+            val byExecute = captureSources { source.execute(modifiers) }.size
+            val stopped = source.judge(
+                "srcfail",
+                byExecute == 0,
+                "[$modifiers]（上限 $TARGET_COUNT）execute も実行しない",
+                "$byExecute 件（期待値 0 件）",
+            )
+            val failed = source.checkFailure(
+                "[$modifiers]（上限 $TARGET_COUNT）",
+                modifiers,
+                "too many command sources (limit: $TARGET_COUNT)",
+            )
+            rules.set(GameRules.MAX_COMMAND_FORKS, TARGET_COUNT + 1, source.server)
+            val allowed = source.checkSuccess("（上限 ${TARGET_COUNT + 1}）", SourceCase(modifiers, TARGET_COUNT))
+            return listOf(stopped, failed, allowed)
+        } finally {
+            rules.set(GameRules.MAX_COMMAND_FORKS, original, source.server)
+        }
+    }
+
+    /** 対象なしは失敗ではない（要件 1.4）。 */
+    private fun checkNoTargets(source: CommandSourceStack): List<Boolean> =
+        listOf(source.checkSuccess("（対象なしは失敗ではない）", SourceCase("as $NO_TARGETS at @s", 0)))
+
+    /**
+     * [modifiers] の展開が、2 つの形のどちらでも [expected] を含むコマンド失敗として捕捉され、文脈へ何も表示されず、
+     * 反復の本体も `run` の後のコマンドも実行されないことを確認して、形ごとに 1 行で表示する。
+     *
+     * @param expected メッセージに含まれるはずの文字列。null なら、比べる相手の `execute` が失敗しなかったので NG とする。
+     * @param context 展開の起点にする文脈。
+     */
+    private fun CommandSourceStack.checkFailure(
+        label: String,
+        modifiers: String,
+        expected: String?,
+        context: CommandSourceStack = this,
+    ): Boolean {
+        val vm = scenarioVm {
+            for (form in SOURCE_FORMS) {
+                function(form.signature(0)) {
+                    catchingAll {
+                        expand(form, modifiers)
+                        forEachSource { rund(CAPTURE_COMMAND) }
+                    }
+                }
+            }
+        }
+        val commandException = vm.builtins[BuiltinExceptionKind.COMMAND].name
+        return SOURCE_FORMS.map { form ->
+            val shown = mutableListOf<String>()
+            var caught = ""
+            val executed = captureSources {
+                caught = vm.withSource(context.recordingMessages(shown)) {
+                    call(form.signature(0))
+                    takeCaughtException()
+                }
+            }
+            val passed = expected != null && caught.startsWith("$commandException: ") && expected in caught &&
+                shown.isEmpty() && executed.isEmpty()
+            val detail = if (passed) "" else
+                " / 期待値 $commandException: …${expected ?: "（execute が失敗しなかった）"}…" +
+                    "、自動で表示されたメッセージ $shown（期待値 []）、実行されたコマンド ${executed.size} 件（期待値 0 件）"
+            judge("srcfail", passed, "$label ${form.instruction}", "捕捉: $caught$detail")
+        }.all { it }
+    }
+
+    /** `srcfail` の中で、成功するはずの [case] を `execute` と比べる。文脈へ何かが表示されたときも NG とする。 */
+    private fun CommandSourceStack.checkSuccess(note: String, case: SourceCase): Boolean {
+        val vm = scenarioVm {
+            for (form in SOURCE_FORMS) {
+                function(form.signature(0)) {
+                    expand(form, case.modifiers)
+                    forEachSource { rund(CAPTURE_COMMAND) }
+                    append(I.RET)
+                }
+            }
+        }
+        val shown = mutableListOf<String>()
+        val matched = compareWithExecute("srcfail", vm, 0, case, note, recordingMessages(shown))
+        if (shown.isEmpty()) return matched
+        return judge("srcfail", false, "[${case.modifiers}]$note", "自動で表示されたメッセージ $shown（期待値 []）")
+    }
+
+    /**
+     * [case] の修飾を、Minecraft の `execute` と、[vm] の [index] 番の関数の 2 つの形で実行し、記録した source を比べて
+     * 1 行で表示する。
+     */
+    private fun CommandSourceStack.compareWithExecute(
+        scenario: String,
+        vm: Mcvm,
+        index: Int,
+        case: SourceCase,
+        note: String = "",
+        context: CommandSourceStack = this,
+    ): Boolean {
+        fun captured(run: () -> Unit): Captured {
+            var error: String? = null
+            val sources = captureSources {
+                discardingNewMarkers(case.summons) {
+                    try {
+                        run()
+                    } catch (e: McvmRuntimeException) {
+                        error = e.message
+                    }
+                }
+            }
+            return Captured(sources.map { it.view(case.summons) }, error)
+        }
+
+        val byExecute = captured { context.execute(case.modifiers) }
+        val byVm = SOURCE_FORMS.associate { form ->
+            form.instruction to captured { vm.withSource(context) { call(form.signature(index)) } }
+        }
+        val passed = byVm.values.all { it == byExecute } && (case.count == null || byExecute.views.size == case.count)
+        val detail = if (passed) {
+            "${byExecute.views.size} 件 ${byExecute.views.map { it.entity }}"
+        } else {
+            "期待する件数 ${case.count ?: "（不定）"} / execute: $byExecute / " +
+                byVm.entries.joinToString(" / ") { (form, result) -> "$form: $result" }
+        }
+        return judge(scenario, passed, "[${case.modifiers}]$note", detail)
+    }
+
+    /** [block] の実行中に `say <CAPTURE_MARKER>` を実行した source を、実行された順に返す。 */
+    private fun captureSources(block: () -> Unit): List<CommandSourceStack> {
+        val sources = mutableListOf<CommandSourceStack>()
+        capturedSources = sources
+        try {
+            block()
+        } finally {
+            capturedSources = null
+        }
+        return sources
+    }
+
+    /** Minecraft 自身の `execute` で、[modifiers] を付けて記録用の `say` を実行する。VM は使わない。 */
+    private fun CommandSourceStack.execute(modifiers: String) =
+        server.commands.performPrefixedCommand(this, "execute $modifiers run $CAPTURE_COMMAND")
+
+    /** Minecraft 自身が `execute <modifiers>` で表示するエラー文（1 行目）。失敗しなければ null。 */
+    private fun CommandSourceStack.executeError(modifiers: String): String? {
+        val shown = mutableListOf<String>()
+        server.commands.performPrefixedCommand(recordingMessages(shown, forward = false), "execute $modifiers")
+        return shown.firstOrNull()
+    }
+
+    /** この文脈へ表示されるメッセージを [shown] に記録する文脈。[forward] なら、元の文脈にもそのまま表示する。 */
+    private fun CommandSourceStack.recordingMessages(
+        shown: MutableList<String>,
+        forward: Boolean = true,
+    ): CommandSourceStack {
+        val original = this
+        return withSource(object : CommandSource {
+            override fun sendSystemMessage(message: Component) {
+                shown += message.string
+                if (forward) original.sendSystemMessage(message)
+            }
+
+            override fun acceptsSuccess(): Boolean = true
+            override fun acceptsFailure(): Boolean = true
+            override fun shouldInformAdmins(): Boolean = false
+        })
+    }
+
+    /** source の比べる内容。[summoned] なら、作るたびに別のエンティティになるため、種類だけを比べる。 */
+    private fun CommandSourceStack.view(summoned: Boolean): SourceView {
+        val executor = entity
+        val name = when {
+            executor == null -> "（エンティティなし）"
+            summoned -> executor.type.toString()
+            else -> executor.label
+        }
+        return SourceView(name, position, rotation.y, rotation.x, level.dimension().identifier().toString(), anchor)
+    }
+
+    /** 確認用のエンティティなら個別の名前、それ以外なら名前と UUID。 */
+    private val Entity.label: String
+        get() = entityTags().firstOrNull { it.startsWith(SOURCE_LABEL) }?.removePrefix(SOURCE_LABEL)
+            ?: "${name.string}(${stringUUID.take(8)})"
+
+    /** [enabled] なら、[block] の実行中に増えたマーカーを、失敗しても削除する（修飾 `summon` の後片付け）。 */
+    private fun CommandSourceStack.discardingNewMarkers(enabled: Boolean, block: () -> Unit) {
+        if (!enabled) return block()
+        fun markers(): Set<Entity> = level.allEntities.filterTo(mutableSetOf()) { it is Marker }
+        val before = markers()
+        try {
+            block()
+        } finally {
+            (markers() - before).forEach { it.discard() }
+        }
+    }
+
+    /**
+     * 確認用の防具立てを [source] の近くに作って [block] を実行し、失敗しても削除する。前回の残りがあれば先に削除する。
+     *
+     * 近い順（a, b, c）と作る順（c, a, b）を変え、向きも 1 体ごとに変える。`pair` の片方はワールドの上端より上に置く。
+     */
+    private fun <R> withSourceTestEntities(source: CommandSourceStack, block: () -> R): R {
+        val quiet = source.withSuppressedOutput()
+        fun command(text: String) = source.server.commands.performPrefixedCommand(quiet, text)
+        fun nbt(name: String, tag: String, extra: String = ""): String =
+            "{Tags:[\"$SOURCE_TAG\",\"$tag\",\"$SOURCE_LABEL$name\"],NoGravity:1b,Invisible:1b$extra}"
+
+        val removeAll = "kill @e[tag=$SOURCE_TAG]"
+        command(removeAll)
+        try {
+            command("summon armor_stand ~3 ~ ~ ${nbt("c", "mcvm_src_target", ",Rotation:[120f,-20f]")}")
+            command("summon armor_stand ~1 ~ ~ ${nbt("a", "mcvm_src_target", ",Rotation:[30f,10f]")}")
+            command("summon armor_stand ~ ~ ~2 ${nbt("b", "mcvm_src_target", ",Rotation:[-75f,40f]")}")
+            val rider = "{id:\"minecraft:armor_stand\",${nbt("passenger", "mcvm_src_ride").drop(1)}"
+            command("summon armor_stand ~-2 ~ ~ ${nbt("vehicle", "mcvm_src_ride", ",Passengers:[$rider]")}")
+            command("summon armor_stand ~ ~ ~ ${nbt("low", "mcvm_src_pair")}")
+            command("summon armor_stand ~ ${source.level.maxY + 10} ~ ${nbt("high", "mcvm_src_pair")}")
+            return block()
+        } finally {
+            command(removeAll)
+        }
+    }
+
+    /** 記録用の `say` を実行できるか。できなければ（権限不足など）、その旨を表示する。 */
+    private fun CommandSourceStack.canCapture(scenario: String): Boolean {
+        val captured = captureSources { server.commands.performPrefixedCommand(withSuppressedOutput(), CAPTURE_COMMAND) }
+        if (captured.size == 1) return true
+        fail("$scenario: say を実行できない。チートを許可したワールドか、OP の権限で実行すること")
+        return false
+    }
+
+    /** 確認 1 つの結果を「[scenario]: OK / NG [subject] [detail]」で表示し（NG は赤字）、[passed] を返す。 */
+    private fun CommandSourceStack.judge(scenario: String, passed: Boolean, subject: String, detail: String): Boolean {
+        if (passed) info("$scenario: OK $subject $detail") else fail("$scenario: NG $subject $detail")
+        return passed
+    }
+
+    private fun CommandSourceStack.summarize(scenario: String, results: List<Boolean>) {
+        val count = "${results.count { it }} / ${results.size}"
+        if (results.all { it }) {
+            info("$scenario: まとめ: すべて OK（$count）。ほかに $scenario: で始まらない行が出ていないことも確認")
+        } else {
+            fail("$scenario: まとめ: NG あり（OK $count）。上の NG の行を確認")
+        }
+    }
+
+    /** [form] の命令で [modifiers] を展開する命令を書き込む。 */
+    private fun FrameImage.expand(form: SourceForm, modifiers: String) = when (form) {
+        SourceForm.DYNAMIC -> {
+            text(modifiers)
+            append(I.SRC_WITH)
+        }
+        SourceForm.FIXED -> {
+            append(I.SRC_WITHD)
+            appendIndex(addStringPool(modifiers))
+        }
+    }
+
     // ---- 次の tick 以降の実行（M10） ----
 
     /** 予約した tick と異なる tick で実行する処理。 */
@@ -659,6 +1139,7 @@ object ManualScenarios {
     fun onServerStopped() {
         laterTickTasks.clear()
         recursionEntry = null
+        capturedSources = null
     }
 
     // ---- VM の組み立てと表示 ----
@@ -788,6 +1269,19 @@ private fun FrameImage.jumpToSelf() {
     placeAnchor(loop)
     append(I.JMP)
     appendIndex(loop)
+}
+
+/** 一番上の反復要素の source を順に切り替えながら [body] をくり返す命令を書き込む。終わると次の命令へ続く。 */
+private fun FrameImage.forEachSource(body: FrameImage.() -> Unit) {
+    val loop = createAnchor()
+    val end = createAnchor()
+    placeAnchor(loop)
+    append(I.SRC_NEXT)
+    appendIndex(end)
+    body()
+    append(I.JMP)
+    appendIndex(loop)
+    placeAnchor(end)
 }
 
 /**
