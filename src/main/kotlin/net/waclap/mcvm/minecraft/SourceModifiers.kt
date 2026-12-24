@@ -75,7 +75,7 @@ internal class SourceModifiers<S : Any>(val stages: List<CommandContext<S>>) {
             for (stage in stages) {
                 val problem = when {
                     stage.redirectModifier == null ->
-                        if (stage.hasRun()) "source modifiers must not contain 'run'" else "incomplete source modifiers"
+                        if (stage hasLiteral "run") "source modifiers must not contain 'run'" else "incomplete source modifiers"
                     !isSupported(stage) -> "unsupported source modifier"
                     else -> continue
                 }
@@ -84,8 +84,8 @@ internal class SourceModifiers<S : Any>(val stages: List<CommandContext<S>>) {
             return SourceModifiers(stages)
         }
 
-        /** `run` のノードを通った段階か。引数の名前や値が `run` のものは含めない。 */
-        private fun CommandContext<*>.hasRun(): Boolean =
-            nodes.any { (it.node as? LiteralCommandNode<*>)?.literal == "run" }
+        /** 固定の語 [literal]（`run` など）のノードを通った段階か。引数の名前や値が同じものは含めない。 */
+        internal infix fun CommandContext<*>.hasLiteral(literal: String): Boolean =
+            nodes.any { (it.node as? LiteralCommandNode<*>)?.literal == literal }
     }
 }
