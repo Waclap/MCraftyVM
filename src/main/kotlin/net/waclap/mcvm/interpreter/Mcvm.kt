@@ -71,6 +71,7 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
         set(value) {
             field = value
             commandFromVm = null
+            sourceStack = null
         }
 
     /**
@@ -84,14 +85,35 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
         private set
 
     /**
+     * VM の命令と例外処理から source スタックを操作する経路（モジュール内部用。要件 6.7, 6.8）。
+     * null なら、設定されている実行器は修飾の展開に対応していない。[commandExecutor] を設定し直すと null に戻る。
+     */
+    internal var sourceStack: VmSourceStack? = null
+        private set
+
+    /**
      * [executor] を実行器に設定し、VM の命令からはそれと同じ規則で動く [route] を使うようにする。
+     * 修飾の展開には対応しない（[sourceStack] は null になる）。
+     *
+     * source スタックの経路を省略できる形を既定値ではなく多重定義にしているのは、[route] を末尾のラムダで渡せるようにするため。
      *
      * @param executor 設定する実行器。
      * @param route VM の命令から呼ぶ経路。[executor] の `execute` と同じ結果・同じメッセージの例外を返すこと。
      */
-    internal fun installCommandExecutor(executor: McvmCommandExecutor, route: VmCommandRoute) {
+    internal fun installCommandExecutor(executor: McvmCommandExecutor, route: VmCommandRoute) =
+        installCommandExecutor(executor, route, sources = null)
+
+    /**
+     * [executor] と [route] に加えて、[executor] の source スタックを操作する経路 [sources] を設定する（要件 6.7）。
+     *
+     * @param executor 設定する実行器。
+     * @param route VM の命令から呼ぶ経路。[executor] の `execute` と同じ結果・同じメッセージの例外を返すこと。
+     * @param sources [executor] の source スタックを操作する経路。修飾の展開に対応しないなら null。
+     */
+    internal fun installCommandExecutor(executor: McvmCommandExecutor, route: VmCommandRoute, sources: VmSourceStack?) {
         commandExecutor = executor
         commandFromVm = route
+        sourceStack = sources
     }
 
     /** tick の取得手段（要件 16.5）。初期値 null。確定後も変更できる（要件 18.11）。 */
