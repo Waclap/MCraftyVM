@@ -33,8 +33,8 @@ internal fun Mcvm.execCommand(op: Int, index: Int, function: FrameImage, instrSt
     when (op) {
         I.RUN -> executeCommandTranslated(popCommand(function, instrStart), function, instrStart)
         I.EVAL -> pushInt(executeCommandTranslated(popCommand(function, instrStart), function, instrStart))
-        I.RUND -> executeCommandTranslated(pooledCommand(index, function, instrStart), function, instrStart, fixed = true)
-        I.EVALD -> pushInt(executeCommandTranslated(pooledCommand(index, function, instrStart), function, instrStart, fixed = true))
+        I.RUND -> executeCommandTranslated(pooledString(index, function, instrStart), function, instrStart, fixed = true)
+        I.EVALD -> pushInt(executeCommandTranslated(pooledString(index, function, instrStart), function, instrStart, fixed = true))
         I.RUNALL -> {
             val arrays = function.commandArrays
             if (index !in arrays.indices) throw outOfRange("command array", index, arrays.size, function, instrStart)
@@ -64,8 +64,8 @@ internal fun Mcvm.runCommandFromKotlin(command: String): Int {
 private fun Mcvm.popCommand(function: FrameImage, instrStart: Int): String =
     popString() ?: throw VmThrow(newException(BuiltinExceptionKind.NULL_POINTER, "null command", function, instrStart))
 
-/** 文字列プールの [index] 番のコマンド。範囲外なら不正コードの組み込み例外（要件 2.4, 13.3）。 */
-private fun Mcvm.pooledCommand(index: Int, function: FrameImage, instrStart: Int): String {
+/** 文字列プールの [index] 番の文字列。範囲外なら不正コードの組み込み例外（要件 2.4, 13.3）。`src_withd` と共用する。 */
+internal fun Mcvm.pooledString(index: Int, function: FrameImage, instrStart: Int): String {
     val pool = function.stringPool
     if (index !in pool.indices) throw outOfRange("string pool", index, pool.size, function, instrStart)
     return pool[index]

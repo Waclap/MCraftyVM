@@ -21,6 +21,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  * 確保しない」。ここでは次を確かめる。
  *
  * - 値を作らない命令（算術・分岐・ホルダー・フィールド命令と `try` / `tryend`）のループの確保量が 0。
+ * - `src_next` による source の切り替えのくり返しの確保量が 0（vm-source-instructions 要件 3.10）。
  * - バイトコード内の `fun` / `method` による通常関数の呼び出し 1 回あたりの確保がフレーム 1 個（[MAX_FRAME_BYTES] 以内）。
  * - Kotlin からの入口の呼び出し 1 回あたりの確保も、入口の関数のフレーム 1 個だけ（ネイティブ関数ならフレームも作らず 0）。
  *
@@ -104,6 +105,48 @@ class InterpreterAllocationTest {
         assertSame(obj, obj.getObject(2))
         assertEquals(99L, kit.testClass.getLong(0))
         assertTrue(bytes <= ZERO_TOLERANCE, "allocated $bytes bytes for $LOOP_COUNT iterations")
+    }
+
+    @Test
+    fun `a loop of src_next does not allocate`() {
+        val kit = BytecodeTestKit(Mcvm.create(maxInstruction = Int.MAX_VALUE))
+        val sources = FakeVmSourceStack().apply {
+            recording = false
+            push("server")
+            expansions["as @a"] = List(LOOP_COUNT) { "alice" }
+        }
+        kit.vm.installCommandExecutor(RecordingCommandExecutor(), { _, _ -> 0 }, sources)
+        // 展開そのものは一覧を確保するため、同じ展開をしてすぐに取り除く関数との差を見る
+        kit.function("expandOnly()") {
+            op(I.SRC_WITHD, addStringPool("as @a"))
+            append(I.SRC_POP, I.RET)
+        }
+        kit.function("loop()I", varSize = 1) {
+            val loop = createAnchor()
+            val end = createAnchor()
+            append(I.PUSH_1, 0); op(I.STORE, 0)
+            op(I.SRC_WITHD, addStringPool("as @a"))
+            placeAnchor(loop)
+            op(I.SRC_NEXT, end)
+            append(I.INC, 0); appendIndex(0)
+            op(I.JMP, loop)
+            placeAnchor(end)
+            op(I.LOAD, 0)
+            append(I.RET)
+        }
+        kit.confirm()
+        var iterations = 0
+        val loopBytes = AllocationMeter.allocatedBytes(iterations = 1, warmup = LOOP_WARMUP) {
+            kit.testClass("loop()I")
+            iterations = kit.vm.popInt()
+        }
+        val expandBytes = AllocationMeter.allocatedBytes(iterations = 1, warmup = LOOP_WARMUP) { kit.testClass("expandOnly()") }
+        assertEquals(LOOP_COUNT, iterations)
+        assertEquals(1, sources.depth)
+        assertTrue(
+            loopBytes <= expandBytes + ZERO_TOLERANCE,
+            "loop: $loopBytes bytes, expansion only: $expandBytes bytes for $LOOP_COUNT iterations",
+        )
     }
 
     // ---- 通常関数の呼び出し（要件 2.8, 11.7） ----

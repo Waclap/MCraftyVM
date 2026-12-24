@@ -1,6 +1,6 @@
 # 命令セット
 
-MCrafty VM の全 242 命令（opcode 0x00〜0xF1）のリファレンスです。Kotlin では `McvmPrimitiveInstructions` の定数（命令名を大文字にしたもの。`push_1` → `PUSH_1`）で書けます。
+MCrafty VM の全 246 命令（opcode 0x00〜0xF5）のリファレンスです。Kotlin では `McvmPrimitiveInstructions` の定数（命令名を大文字にしたもの。`push_1` → `PUSH_1`）で書けます。
 
 ## 表記
 
@@ -47,6 +47,7 @@ MCrafty VM の全 242 命令（opcode 0x00〜0xF1）のリファレンスです�
 - [オブジェクトとクラス](#オブジェクトとクラス)
 - [文字列](#文字列)
 - [コマンド](#コマンド)
+- [source の反復](#source-の反復)
 - [例外と制御](#例外と制御)
 - [補足](#補足)
 
@@ -372,6 +373,17 @@ Minecraft のコマンドを実行します（[Minecraft との連携](minecraft
 | 0xD4   | `rund`   | `$0`       | `execute(tP[$0]);`                             |
 | 0xD5   | `evald`  | `$0`       | `push_i(execute(tP[$0]));`                     |
 | 0xD6   | `runall` | `$0`       | `for (cmd in commandArrays[$0]) execute(cmd);` |
+
+## source の反復
+
+`execute` の修飾（例: `as @a at @s`）を展開した source の一覧を反復要素として source スタックに積み、source を順に切り替えます。
+
+| opcode | 命令        | オペランド | 動作                                                                                                        |
+|--------|-------------|------------|-------------------------------------------------------------------------------------------------------------|
+| 0xF2   | `src_with`  |            | `pop_t()` を修飾として現在の source から展開し、反復要素を積む                                              |
+| 0xF3   | `src_withd` | `$0`       | `tP[$0]` を修飾として現在の source から展開し、反復要素を積む                                               |
+| 0xF4   | `src_next`  | `$0`       | 一番上の反復要素の次の source へ切り替える。次が無ければ、反復要素を取り除いて `Anchor[$0]` へ分岐する      |
+| 0xF5   | `src_pop`   |            | 一番上の反復要素を、残りの source の有無によらず取り除く                                                    |
 
 ## 例外と制御
 

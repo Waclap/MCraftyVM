@@ -15,7 +15,7 @@ import net.waclap.mcvm.interpreter.McvmPrimitiveInstructions as I
  *
  * 呼び出し前に活性化が入口フレームを作り、[entryDepth] にそのネスト数を渡す。
  * 1 命令の手順は、命令の先頭位置 `instrStart` の記録 → 命令数の計数（要件 16.1, 16.2）→ コード末尾の検査（要件 11.13）→
- * opcode の取り出し → 242 個の定数と未定義（要件 2.3）を持つ第 1 段の `when`。
+ * opcode の取り出し → 246 個の定数と未定義（要件 2.3）を持つ第 1 段の `when`。
  * 分岐・呼び出し・復帰・例外が無ければ、オペランドの直後の命令へ進む（要件 2.2）。
  *
  * フレームの関数定義・コード・Long / 文字列プール・アンカーテーブルは、確定後のみの読み出しのたびにフェーズの確認が入るため、
@@ -208,6 +208,23 @@ internal fun Mcvm.runLoop(entryDepth: Int) {
                         val index = readIndex(code, pc, image, instrStart) { pc += it }
                         execCommand(op, index, image, instrStart)
                     }
+
+                    // source の反復（vm-source-instructions 要件 1.1, 1.2, 3.1, 3.2, 4.1）。
+                    // src_next のアンカー番号は、分岐するかどうかにかかわらず、source スタックを変える前に検査する
+                    I.SRC_WITH -> execSourceWith(op, 0, image, instrStart)
+
+                    I.SRC_WITHD -> {
+                        val index = readIndex(code, pc, image, instrStart) { pc += it }
+                        execSourceWith(op, index, image, instrStart)
+                    }
+
+                    I.SRC_NEXT -> {
+                        val index = readIndex(code, pc, image, instrStart) { pc += it }
+                        val target = anchors[poolIndex(index, anchors.size, ANCHOR_TABLE, image, instrStart)]
+                        if (!advanceSource(image, instrStart)) pc = target
+                    }
+
+                    I.SRC_POP -> popSourceIteration(image, instrStart)
 
                     I.RET -> {
                         // フレームの破棄でそのフレームの try の記録も破棄される（要件 14.15）
