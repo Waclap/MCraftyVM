@@ -19,6 +19,8 @@ import net.waclap.mcvm.model.set
  * - `FAILED`: 初期化子を実行せず、記録しておいた失敗と同じ内容（同じメッセージ・同じ原因）のクラス初期化失敗を送出する（要件 21.8）。
  * - `NOT_INITIALIZED`: 親クラスを先に初期化し、初期化中にしてから、初期化子があれば入れ子の活性化（レシーバー数 0）で
  *   同期的に実行して初期化済みにする。初期化子が無ければそのまま初期化済みにする（要件 21.3）。
+ *   親の初期化子が [cls] を使うと [cls] の初期化はその中で終わるため、親の初期化から戻った後に状態を調べ直し、
+ *   初期化子を 2 回実行しない。
  *   初期化子の実行前にリンク・確定の処理は行わない（実行は確定後にしか始まらないため。要件 18.8, 18.11）。
  *
  * 失敗の扱い:
@@ -32,41 +34,56 @@ import net.waclap.mcvm.model.set
  * @throws McvmInstructionLimitException 初期化子の実行中に打ち切られたとき（要件 21.9）。
  */
 internal fun Mcvm.ensureInitialized(cls: McvmClass, caller: McvmFunction? = null, callerPc: Int = -1) {
-    when (cls.initState) {
-        ClassInitState.INITIALIZED, ClassInitState.IN_PROGRESS -> return
-        ClassInitState.FAILED -> throw VmThrow(classInitFailure(cls, caller, callerPc))
-        ClassInitState.NOT_INITIALIZED -> Unit
+    if (!needsInitialization(cls, caller, callerPc)) return
+    val parent = cls.parent
+    if (parent != null && parent.initState !== ClassInitState.INITIALIZED) {
+        try {
+            ensureInitialized(parent, caller, callerPc)
+        } catch (e: Throwable) {
+            failInitialization(cls, e, caller, callerPc)
+        }
+        // 親の初期化子が cls を使っていれば、cls の初期化はその中で終わっている
+        if (!needsInitialization(cls, caller, callerPc)) return
     }
     try {
-        val parent = cls.parent
-        if (parent != null && parent.initState !== ClassInitState.INITIALIZED) ensureInitialized(parent, caller, callerPc)
         cls.initState = ClassInitState.IN_PROGRESS
         val initializer = cls.initializer
         if (initializer != null) activate(initializer, receiverCount = 0, runsInitializer = true)
         cls.initState = ClassInitState.INITIALIZED
     } catch (e: Throwable) {
-        cls.initState = ClassInitState.FAILED
-        when (e) {
-            is McvmInstructionLimitException, is Error -> {
-                classInitFailures[cls] = builtins.create(
-                    BuiltinExceptionKind.CLASS_INIT,
-                    "${cls.name} initialization failed: ${e.describe()}",
-                    null,
-                )
-                throw e
-            }
-            else -> {
-                val cause = e.causeObject()
-                val failure = builtins.create(
-                    BuiltinExceptionKind.CLASS_INIT,
-                    "${cls.name} initialization failed: ${describe(cause, e)}",
-                    cause,
-                )
-                classInitFailures[cls] = failure
-                throw VmThrow(classInitFailure(cls, caller, callerPc))
-            }
-        }
+        failInitialization(cls, e, caller, callerPc)
     }
+}
+
+/**
+ * クラス [cls] の初期化をこれから行う必要があるか。`INITIALIZED` / `IN_PROGRESS` なら false（要件 21.4, 21.5）。
+ *
+ * @throws VmThrow `FAILED` のとき。記録しておいた失敗と同じ内容のクラス初期化失敗（要件 21.8）。
+ */
+private fun Mcvm.needsInitialization(cls: McvmClass, caller: McvmFunction?, callerPc: Int): Boolean =
+    when (cls.initState) {
+        ClassInitState.INITIALIZED, ClassInitState.IN_PROGRESS -> false
+        ClassInitState.FAILED -> throw VmThrow(classInitFailure(cls, caller, callerPc))
+        ClassInitState.NOT_INITIALIZED -> true
+    }
+
+/**
+ * 初期化子または親の初期化から出た例外 [e] によって、クラス [cls] を失敗状態にし、失敗を記録して送出する（要件 21.7, 21.9）。
+ *
+ * 親の初期化中に [cls] の初期化が既に失敗していれば、最初の失敗の記録を残し、その内容で送出する（要件 21.8）。
+ */
+private fun Mcvm.failInitialization(cls: McvmClass, e: Throwable, caller: McvmFunction?, callerPc: Int): Nothing {
+    val aborted = e is McvmInstructionLimitException || e is Error
+    if (cls.initState !== ClassInitState.FAILED) {
+        cls.initState = ClassInitState.FAILED
+        val cause = if (aborted) null else e.causeObject()
+        classInitFailures[cls] = builtins.create(
+            BuiltinExceptionKind.CLASS_INIT,
+            "${cls.name} initialization failed: ${describe(cause, e)}",
+            cause,
+        )
+    }
+    throw if (aborted) e else VmThrow(classInitFailure(cls, caller, callerPc))
 }
 
 /**

@@ -356,6 +356,117 @@ class ClassInitializationTest {
         kit.assertDepths()
     }
 
+    // ---- 親の初期化子が子クラスを使う（要件 21.3, 21.8） ----
+
+    @Test
+    fun `a child used by its parent initializer is initialized only once when the child is used first`() {
+        val parent = vm.createClass("test.Parent")
+        val child = vm.createClass("test.Child", memberSize = 1, parent = parent)
+        parent.createClassInitializer().apply {
+            funOf("test.Child", "f()")
+            append(I.RET)
+        }
+        nativeInitializer(child) { child[0] = 0 }
+        kit.native("f()", owner = child) { child[0] = child.getInt(0) + 1 }
+        kit.function {
+            funOf("test.Child", "f()")
+            append(I.RET)
+        }
+        kit.run()
+        assertEquals(listOf("test.Child.<clinit>"), log)
+        // 親の初期化子の f() が変えた値が、初期値に戻らない
+        assertEquals(2, child.getInt(0))
+        assertSame(ClassInitState.INITIALIZED, parent.initState)
+        assertSame(ClassInitState.INITIALIZED, child.initState)
+        kit.assertDepths()
+    }
+
+    @Test
+    fun `a child that failed in its parent initializer stays failed and is not rerun`() {
+        val parent = vm.createClass("test.Parent")
+        val child = vm.createClass("test.Child", parent = parent)
+        var caught: McvmRuntimeException? = null
+        nativeInitializer(parent) { caught = assertFailsWith<McvmRuntimeException> { child("f()") } }
+        var runs = 0
+        nativeInitializer(child) { if (++runs == 1) throw IllegalStateException("child boom") }
+        recorder(child)
+        val test = kit.function {
+            append(I.PUSH_1, 3) // offset 0–1
+            funOf("test.Child", "f()") // offset 2
+            append(I.RET)
+        }
+        val e = kit.runFailing()
+        assertEquals(listOf("test.Parent.<clinit>", "test.Child.<clinit>"), log)
+        assertSame(ClassInitState.INITIALIZED, parent.initState)
+        assertSame(ClassInitState.FAILED, child.initState)
+        kit.assertBuiltin(e, BuiltinExceptionKind.CLASS_INIT, "test.Child initialization failed", "child boom")
+        assertSameFailure(assertNotNull(caught), e)
+        assertSame(test, e.originFunction)
+        assertEquals(2, e.originPc)
+        kit.assertDepths()
+    }
+
+    @Test
+    fun `a grandchild used by the top initializer initializes each class only once`() {
+        val parent = vm.createClass("test.Parent")
+        val child = vm.createClass("test.Child", parent = parent)
+        val grandchild = vm.createClass("test.Grandchild", parent = child)
+        nativeInitializer(parent) { grandchild("f()") }
+        nativeInitializer(child)
+        nativeInitializer(grandchild)
+        recorder(grandchild)
+        kit.function {
+            funOf("test.Grandchild", "f()")
+            append(I.RET)
+        }
+        kit.run()
+        assertEquals(
+            listOf(
+                "test.Parent.<clinit>", "test.Child.<clinit>", "test.Grandchild.<clinit>",
+                "test.Grandchild.f", "test.Grandchild.f",
+            ),
+            log,
+        )
+        for (cls in listOf(parent, child, grandchild)) assertSame(ClassInitState.INITIALIZED, cls.initState, cls.name)
+        kit.assertDepths()
+    }
+
+    @Test
+    fun `the first failure of a child is kept when its parent fails later`() {
+        val parent = vm.createClass("test.Parent")
+        val child = vm.createClass("test.Child", parent = parent)
+        var caught: McvmRuntimeException? = null
+        nativeInitializer(parent) {
+            caught = assertFailsWith<McvmRuntimeException> { child("f()") }
+            throw IllegalStateException("parent boom")
+        }
+        nativeInitializer(child) { throw IllegalStateException("child boom") }
+        recorder(child)
+        recorder(parent)
+        kit.function {
+            funOf("test.Child", "f()")
+            append(I.RET)
+        }
+        val first = kit.runFailing()
+        val second = kit.runFailing()
+        assertEquals(listOf("test.Parent.<clinit>", "test.Child.<clinit>"), log)
+        kit.assertBuiltin(first, BuiltinExceptionKind.CLASS_INIT, "test.Child initialization failed", "child boom")
+        assertSameFailure(assertNotNull(caught), first)
+        assertSameFailure(first, second)
+        val parentError = assertFailsWith<McvmRuntimeException> { parent("f()") }
+        kit.assertBuiltin(parentError, BuiltinExceptionKind.CLASS_INIT, "test.Parent initialization failed", "parent boom")
+        assertSame(ClassInitState.FAILED, parent.initState)
+        assertSame(ClassInitState.FAILED, child.initState)
+        kit.assertDepths()
+    }
+
+    /** [actual] が、[expected] と同じ内容（同じメッセージ・同じ原因のオブジェクト）のクラス初期化失敗であることを確認する。 */
+    private fun assertSameFailure(expected: McvmRuntimeException, actual: McvmRuntimeException) {
+        assertEquals(expected.exceptionMessage, actual.exceptionMessage)
+        val cause = assertNotNull(assertNotNull(expected.exception).getObject(1), "cause")
+        assertSame(cause, assertNotNull(actual.exception).getObject(1))
+    }
+
     // ---- 打ち切り（要件 21.9） ----
 
     @Test
