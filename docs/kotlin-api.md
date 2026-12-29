@@ -230,6 +230,41 @@ main.createNativeFun("fail(I)").setProcess { vm ->
 | `IllegalArgumentException` | 使う形のコンストラクター（`(T)` / `()`）が、指定したクラス自身に無いとき |
 | `IllegalStateException` | クラスを指定する形を、VM の確定前に呼んだとき |
 
+#### 発生位置を残して投げ直す
+
+`throw` 命令と `throwException` は、発生位置を投げ直した場所で上書きします。例外テーブルで捕捉した例外を、元の発生位置のまま投げ直すには、捕捉した直後に `Mcvm` の `originFunction` と `originPc` を読み取って保存し、その値を持つ `McvmRuntimeException` をネイティブ関数から投げます。
+
+```kotlin
+import net.waclap.mcvm.interpreter.McvmRuntimeException
+
+// vm は Mcvm.create で作った VM（型は Mcvm）
+class Origin(val function: McvmFunction?, val pc: Int)
+val origins = ArrayDeque<Origin>()
+
+// ジャンプ先の最初で呼ぶ
+main.createNativeFun("saveOrigin()").setProcess {
+    origins.addLast(Origin(vm.originFunction, vm.originPc))
+}
+
+// 捕捉した例外オブジェクトを Object スタックに積んで呼ぶ
+main.createNativeFun("rethrow(^mcvm.lang.Exception)").setProcess {
+    val exception = it.popObject()
+    val origin = origins.removeLast()
+    throw McvmRuntimeException(
+        message = "rethrow", exception = exception, exceptionClassName = null, exceptionMessage = null,
+        originFunction = origin.function, originPc = origin.pc, vm = vm,
+    )
+}
+```
+
+この例は、保存と投げ直しが必ず対になる場合の要点だけを示しています。投げ直さずに処理を終えるときは、保存した値を取り除いてください。
+
+- `originFunction` と `originPc` は、最後に投げられた例外の発生位置です。次の例外が投げられるまで残るので、例外を捕捉していないときに読み取った値は、以前の例外のものかもしれません。
+- 読み取る前に別の例外が起きると、その例外が捕捉されても、値は上書きされたままです。読み取るネイティブ関数を `fun` で呼ぶと、所属クラスの初期化関数が先に実行されることがあります。読み取る関数は、初期化関数を持たないクラスか、初期化が済んでいるクラスに登録してください。
+- `vm` と `exception` は必ず渡します。`vm` を省略するか `exception` が null だと、元の例外ではなく `mcvm.lang.NativeException` になります。
+- `originFunction` に null を渡すと、発生位置は投げ直したネイティブ関数の呼び出し命令になります。
+- `message` / `exceptionClassName` / `exceptionMessage` に渡した値は使われません。Kotlin の入口から出る例外の内容は、例外オブジェクトから作り直されます。
+
 ## クラスの初期化関数
 
 ```kotlin
@@ -445,7 +480,7 @@ main.createNormalFun("safeDiv(I;I)I", varSize = 2).apply {
 - 例外を捕捉すると、スタックの位置を記録した時点まで戻し、例外オブジェクトを Object スタックに積んで、ジャンプ先へ移ります。
 - コマンドの文脈も、記録した深さまで取り除きます。反復要素だけでなく、`pushSource` で積んだ文脈も対象です。反復の中の `try` の使い方は [例外と文脈の巻き戻し](minecraft.md#例外と文脈の巻き戻し) を見てください。
 - 位置が重なるエントリーがある場合は、先に登録したエントリーが優先されます。内側の `try` から先に登録してください。
-- 例外テーブルはすべての例外を捕捉します。クラスで振り分けるには、ジャンプ先で `isinst` を使い、対象でなければ `throw` で投げ直します。
+- 例外テーブルはすべての例外を捕捉します。クラスで振り分けるには、ジャンプ先で `isinst` を使い、対象でなければ `throw` で投げ直します。`throw` は発生位置を上書きするので、元の発生位置を残したいときは [発生位置を残して投げ直す](#発生位置を残して投げ直す) を見てください。
 - 戻すのはスタックの位置だけで、値は戻りません。`try` の時点より下の値を範囲の中で取り出してから捕捉すると、その枠は参照型なら null、Int / Long なら不定になります。範囲の中では、`try` の時点より下の値を取り出さないでください。上の例では、引数を `try` の前に変数へ移しています。
 
 例外を投げるには、例外オブジェクトを Object スタックに積んで `throw` を実行します。

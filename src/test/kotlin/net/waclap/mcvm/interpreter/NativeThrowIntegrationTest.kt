@@ -16,6 +16,7 @@ import kotlin.test.fail
 import net.waclap.mcvm.memory.McvmObject
 import net.waclap.mcvm.model.ClassInitState
 import net.waclap.mcvm.model.FrameImage
+import net.waclap.mcvm.model.McvmClass
 import net.waclap.mcvm.model.McvmFunction
 import net.waclap.mcvm.model.getObject
 import net.waclap.mcvm.model.mcvmClass
@@ -427,6 +428,179 @@ class NativeThrowIntegrationTest {
             assertClean()
         }
     }
+
+    // ---- 捕捉した例外の発生位置の読み取りと、発生位置を残した投げ直し（vm-interpreter 要件 17.2, 17.4） ----
+
+    /** 読み取った発生位置（関数と命令の位置）を [origins] に加えるネイティブ関数 [name] を [owner] に登録する。 */
+    private fun installSaveOrigin(
+        origins: MutableList<Pair<McvmFunction?, Int>>,
+        name: String = "saveOrigin()",
+        owner: McvmClass = kit.testClass,
+    ) {
+        kit.native(name, owner) { origins += vm.originFunction to vm.originPc }
+    }
+
+    /** 受け取った例外オブジェクトを [thrown] に加え、[origins] の最初の発生位置で投げ直すネイティブ関数を登録する。 */
+    private fun installRethrow(origins: List<Pair<McvmFunction?, Int>>, thrown: MutableList<McvmObject?>) {
+        kit.native("rethrow(^mcvm.lang.Exception)") { m ->
+            val exception = m.popObject()
+            thrown += exception
+            val (function, pc) = origins.first()
+            throw McvmRuntimeException(
+                message = "rethrow", exception = exception, exceptionClassName = null, exceptionMessage = null,
+                originFunction = function, originPc = pc, vm = vm,
+            )
+        }
+    }
+
+    @Test
+    fun `handler reads the origin of an exception raised in the same function`() {
+        val origins = ArrayList<Pair<McvmFunction?, Int>>()
+        installSaveOrigin(origins)
+        var faultPc = -1
+        val fn = kit.function {
+            catching(
+                body = {
+                    append(I.PUSH_1, 1, I.PUSH_1, 0)
+                    faultPc = codeSize
+                    append(I.IDIV)
+                },
+                handler = {
+                    callTest("saveOrigin()")
+                    append(I.DROP_O)
+                },
+            )
+        }
+        kit.run()
+        assertEquals(listOf<Pair<McvmFunction?, Int>>(fn to faultPc), origins)
+        assertClean()
+    }
+
+    @Test
+    fun `handler reads the origin of an exception raised in a called function`() {
+        val origins = ArrayList<Pair<McvmFunction?, Int>>()
+        installSaveOrigin(origins)
+        val (divide, divideFaultPc) = installDivide()
+        installCaller("caller()", "divide()") // 例外テーブルを持たない中間のフレーム
+        kit.function {
+            catching(
+                body = { callTest("caller()") },
+                handler = {
+                    callTest("saveOrigin()")
+                    append(I.DROP_O)
+                },
+            )
+        }
+        kit.run()
+        assertEquals(listOf<Pair<McvmFunction?, Int>>(divide to divideFaultPc), origins)
+        assertClean()
+    }
+
+    @Test
+    fun `rethrowing with the saved origin keeps the object and its origin across outer handlers`() {
+        val origins = ArrayList<Pair<McvmFunction?, Int>>()
+        val thrown = ArrayList<McvmObject?>()
+        installSaveOrigin(origins)
+        installRethrow(origins, thrown)
+        val (divide, divideFaultPc) = installDivide()
+        kit.function("inner()") {
+            catching(
+                body = { callTest("divide()") },
+                handler = {
+                    callTest("saveOrigin()")
+                    callTest("rethrow(^mcvm.lang.Exception)")
+                },
+            )
+        }
+        kit.function("outer()") {
+            catching(
+                body = { callTest("inner()") },
+                handler = { callTest("saveOrigin()") }, // 捕捉した例外オブジェクトを残して戻る
+            )
+        }
+        kit.confirm()
+
+        val e = kit.runFailing("inner()")
+        assertOrigin(divide, divideFaultPc, e)
+        kit.assertBuiltin(e, BuiltinExceptionKind.ARITHMETIC)
+        assertSame(thrown.single(), e.exception)
+        assertClean()
+
+        origins.clear()
+        thrown.clear()
+        kit.run("outer()")
+        val expected: Pair<McvmFunction?, Int> = divide to divideFaultPc
+        assertEquals(listOf(expected, expected), origins, "投げ直した後に外側で捕捉しても同じ発生位置を読み取れる")
+        assertSame(thrown.single(), kit.popObjects().single())
+        assertClean()
+    }
+
+    @Test
+    fun `saved origin survives another exception caught before the rethrow`() {
+        val origins = ArrayList<Pair<McvmFunction?, Int>>()
+        val thrown = ArrayList<McvmObject?>()
+        installSaveOrigin(origins)
+        installRethrow(origins, thrown)
+        val (divide, divideFaultPc) = installDivide()
+        val broken = kit.function("broken()") { append(0xFF) }
+        kit.function {
+            catching(
+                body = { callTest("divide()") },
+                handler = {
+                    callTest("saveOrigin()")
+                    // 投げ直す前に別の例外を起こして捕捉する（finally の中の try に当たる）
+                    catching(
+                        body = { callTest("broken()") },
+                        handler = {
+                            callTest("saveOrigin()")
+                            append(I.DROP_O)
+                            callTest("rethrow(^mcvm.lang.Exception)")
+                        },
+                    )
+                },
+            )
+        }
+
+        val e = kit.runFailing()
+        assertEquals(
+            listOf<Pair<McvmFunction?, Int>>(divide to divideFaultPc, broken to 0),
+            origins,
+            "別の例外で VM の発生位置は変わる",
+        )
+        assertOrigin(divide, divideFaultPc, e)
+        kit.assertBuiltin(e, BuiltinExceptionKind.ARITHMETIC)
+        assertSame(thrown.single(), e.exception)
+        assertClean()
+    }
+
+    @Test
+    fun `class initializer run by the reading call can overwrite the origin`() {
+        val origins = ArrayList<Pair<McvmFunction?, Int>>()
+        val reader = vm.createClass("lang.Reader")
+        installSaveOrigin(origins, owner = reader)
+        val broken = kit.function("broken()") { append(0xFF) }
+        reader.createNativeClassInitializer().setProcess {
+            assertFailsWith<McvmRuntimeException> { vm.invokeStatic("test.Test", "broken()") }
+        }
+        val (divide, divideFaultPc) = installDivide()
+        kit.function {
+            catching(
+                body = { callTest("divide()") },
+                handler = {
+                    op(I.FUN, addClassPool("^lang.Reader"), addSignaturePool("saveOrigin()"))
+                    append(I.DROP_O)
+                },
+            )
+        }
+        kit.run()
+        kit.run()
+        assertEquals(
+            listOf<Pair<McvmFunction?, Int>>(broken to 0, divide to divideFaultPc),
+            origins,
+            "初期化が済んだ後の呼び出しでは、捕捉した例外の発生位置を読み取れる",
+        )
+        assertClean()
+    }
 }
 
 /** 命令 [op] とオペランド（可変長インデックス）を書き込む。 */
@@ -449,5 +623,20 @@ private fun FrameImage.catchCall(signature: String) {
     placeAnchor(end)
     append(I.RET)
     placeAnchor(handler)
+    append(I.RET)
+}
+
+/** [body] を例外テーブルの範囲内に書き込んで戻り、例外を捕捉したら [handler] を実行して戻るコードを書き込む。 */
+private fun FrameImage.catching(body: FrameImage.() -> Unit, handler: FrameImage.() -> Unit) {
+    val start = createAnchor()
+    val end = createAnchor()
+    val target = createAnchor()
+    op(I.TRY, addExceptionHandler(start, end, target))
+    placeAnchor(start)
+    body()
+    placeAnchor(end)
+    append(I.RET)
+    placeAnchor(target)
+    handler()
     append(I.RET)
 }

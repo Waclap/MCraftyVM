@@ -54,11 +54,17 @@ class Mcvm(config: McvmConfig = McvmConfig()) : McvmModel(config) {
     /** 進行中の活性化の数。0 なら次の活性化が最も外側の呼び出しになる。 */
     internal var activationDepth: Int = 0
 
-    /** 最初に例外が発生した関数（要件 17.2）。未発生なら null。 */
-    internal var originFunction: McvmFunction? = null
+    /**
+     * 最後に投げられた例外が、最初に発生した関数（要件 17.2）。未発生か不明なら null。
+     *
+     * 次の例外が投げられると変わる（その例外が捕捉されても元に戻らない）。後で使う場合は、例外を捕捉した直後に読み取って保存する。
+     */
+    var originFunction: McvmFunction? = null
+        internal set
 
-    /** 最初に例外が発生した命令の位置（要件 17.2）。未発生なら -1。 */
-    internal var originPc: Int = -1
+    /** [originFunction] の中で、最初に例外が発生した命令の位置（要件 17.2）。未発生か不明なら -1。 */
+    var originPc: Int = -1
+        internal set
 
     /**
      * 失敗状態のクラスごとの、最初の失敗の内容（メッセージと原因を持つクラス初期化失敗。要件 21.7, 21.8）。
